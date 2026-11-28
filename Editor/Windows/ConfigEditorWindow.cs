@@ -1534,8 +1534,18 @@ namespace UniConfig.Editor
             }
 
             string preview = string.Join(", ", names);
+            string message = UniConfigLoc.F("delete_col.confirm", names.Count, preview);
+            List<string> constrained = new();
+            foreach (string name in names)
+            {
+                if (ConstraintEvaluator.FieldHasConstraint(table, name))
+                    constrained.Add(name);
+            }
+
+            if (constrained.Count > 0)
+                message += "\n\n" + UniConfigLoc.F("delete_col.constraints", string.Join(", ", constrained));
             if (!EditorUtility.DisplayDialog(UniConfigLoc.T("delete_col.title"),
-                    UniConfigLoc.F("delete_col.confirm", names.Count, preview),
+                    message,
                     UniConfigLoc.T("delete"), UniConfigLoc.T("cancel")))
                 return;
 
@@ -1546,6 +1556,9 @@ namespace UniConfig.Editor
                 _visibleColumns.Remove(name);
                 _columnsToDelete.Remove(name);
             }
+
+            table.MarkFkValidationDirty();
+            ConstraintEvaluator.EnsureForeignKeyState(table);
 
             _dirty = true;
             _status = UniConfigLoc.F("status.cols_deleted", names.Count);
@@ -2227,6 +2240,8 @@ namespace UniConfig.Editor
                         RenameField(table, old, newName);
                         field.name = newName;
                         RemapColumnName(old, newName);
+                        table.MarkFkValidationDirty();
+                        ConstraintEvaluator.EnsureForeignKeyState(table);
                         _dirty = true;
                         MarkSearchDirty();
                     }
@@ -2265,8 +2280,16 @@ namespace UniConfig.Editor
                 {
                     ConfigField capturedField = field;
                     ConfigTable capturedTable = table;
+                    SupportableFieldType previousType = field.type;
+                    string previousEnum = field.enumTypeFullName ?? string.Empty;
                     FieldUtils.ShowTypeDropdownMenu(typeButtonRect, capturedField, () =>
                     {
+                        bool typeChanged = capturedField.type != previousType ||
+                                           !string.Equals(capturedField.enumTypeFullName ?? string.Empty, previousEnum,
+                                               StringComparison.Ordinal);
+                        if (!typeChanged)
+                            return;
+
                         string cellDefault = FieldUtils.GetDefaultCellString(capturedField);
                         if (capturedTable.items != null)
                         {
@@ -2274,6 +2297,21 @@ namespace UniConfig.Editor
                                 capturedTable.items[r]?.SetValue(capturedField.name, cellDefault);
                         }
 
+                        if (ConstraintEvaluator.FieldHasConstraint(capturedTable, capturedField.name))
+                        {
+                            bool reconfigure = EditorUtility.DisplayDialog(
+                                UniConfigLoc.T("constraint.type_changed.title"),
+                                UniConfigLoc.F("constraint.type_changed.msg", capturedField.name),
+                                UniConfigLoc.T("constraint.reconfigure"),
+                                UniConfigLoc.T("constraint.drop"));
+                            if (reconfigure)
+                                ConstraintEditorWindow.Open(capturedTable, capturedField.name);
+                            else
+                                ConstraintEvaluator.RemoveConstraintsOnField(capturedTable, capturedField.name);
+                        }
+
+                        capturedTable.MarkFkValidationDirty();
+                        ConstraintEvaluator.EnsureForeignKeyState(capturedTable);
                         _dirty = true;
                         Repaint();
                     });
@@ -3490,6 +3528,8 @@ namespace UniConfig.Editor
                 item.fieldData.Remove(oldName);
                 item.SetValue(newName, value);
             }
+
+            ConstraintEvaluator.RetargetFieldName(table, oldName, newName);
         }
 
         private static void RemoveField(ConfigTable table, string fieldName)
@@ -3499,6 +3539,7 @@ namespace UniConfig.Editor
             table.fields.RemoveAt(index);
             foreach (ConfigItem item in table.items)
                 item.fieldData.Remove(fieldName);
+            ConstraintEvaluator.RemoveConstraintsOnField(table, fieldName);
         }
 
         private static void SwapFields(ConfigTable table, int a, int b)

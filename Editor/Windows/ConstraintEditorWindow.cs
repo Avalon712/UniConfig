@@ -86,14 +86,37 @@ namespace UniConfig.Editor
 
         public static void Open(ConfigTable table)
         {
+            Open(table, null);
+        }
+
+        public static void Open(ConfigTable table, string focusField)
+        {
             if (table == null) return;
             ConstraintEditorWindow window = GetWindow<ConstraintEditorWindow>(true, "Constraints", true);
             window.minSize = new Vector2(640, 420);
             window._moduleName = table.moduleName;
             window._tableName = table.tableName;
-            window._selectedIndex = table.constraints != null && table.constraints.Count > 0 ? 0 : -1;
+            window._selectedIndex = 0;
+            if (!string.IsNullOrEmpty(focusField) && table.constraints != null)
+            {
+                for (int i = 0; i < table.constraints.Count; i++)
+                {
+                    if (table.constraints[i] != null &&
+                        string.Equals(table.constraints[i].targetField, focusField, StringComparison.Ordinal))
+                    {
+                        window._selectedIndex = i;
+                        break;
+                    }
+                }
+            }
+            else if (table.constraints == null || table.constraints.Count == 0)
+            {
+                window._selectedIndex = -1;
+            }
+
             window._status = string.Empty;
             window._formulaWarning = string.Empty;
+            window._fkValidatedSignature = null;
             window._appliedSignatures.Clear();
             window._formulaApplyPending = false;
             window.Show();

@@ -41,6 +41,134 @@ namespace UniConfig.Editor
             return names;
         }
 
+        public static bool FieldHasConstraint(ConfigTable table, string fieldName)
+        {
+            if (table?.constraints == null || string.IsNullOrEmpty(fieldName))
+                return false;
+            foreach (FieldConstraint c in table.constraints)
+                if (c != null && string.Equals(c.targetField, fieldName, StringComparison.Ordinal))
+                    return true;
+            return false;
+        }
+
+        /// <summary>
+        /// 字段只改了名字。约束仍指向这一列，公式里的字段名一并改掉。
+        /// </summary>
+        public static void RetargetFieldName(ConfigTable table, string oldName, string newName)
+        {
+            if (table == null ||
+                string.IsNullOrEmpty(oldName) ||
+                string.IsNullOrEmpty(newName) ||
+                string.Equals(oldName, newName, StringComparison.Ordinal))
+                return;
+
+            if (table.constraints != null && RetargetAll(table, table, oldName, newName, true))
+                table.MarkFkValidationDirty();
+
+            if (EditorConfigMgr.Modules == null)
+                return;
+            foreach (ConfigModule module in EditorConfigMgr.Modules.Values)
+            {
+                if (module?.tables == null)
+                    continue;
+                foreach (ConfigTable other in module.tables)
+                {
+                    if (other == null || other == table || other.constraints == null)
+                        continue;
+                    if (RetargetAll(table, other, oldName, newName, false))
+                        other.MarkFkValidationDirty();
+                }
+            }
+        }
+
+        private static bool RetargetAll(
+            ConfigTable renamedTable,
+            ConfigTable owner,
+            string oldName,
+            string newName,
+            bool sameTable)
+        {
+            bool changed = false;
+            foreach (FieldConstraint c in owner.constraints)
+                changed |= RetargetOne(renamedTable, c, oldName, newName, sameTable);
+            return changed;
+        }
+
+        /// <summary>删掉直接作用在该字段上的约束。返回删除条数。</summary>
+        public static int RemoveConstraintsOnField(ConfigTable table, string fieldName)
+        {
+            if (table?.constraints == null || string.IsNullOrEmpty(fieldName))
+                return 0;
+            int removed = table.constraints.RemoveAll(c =>
+                c != null && string.Equals(c.targetField, fieldName, StringComparison.Ordinal));
+            if (removed > 0)
+                table.MarkFkValidationDirty();
+            return removed;
+        }
+
+        private static bool RetargetOne(
+            ConfigTable renamedTable,
+            FieldConstraint c,
+            string oldName,
+            string newName,
+            bool sameTable)
+        {
+            if (c == null)
+                return false;
+            bool changed = false;
+            if (sameTable && string.Equals(c.targetField, oldName, StringComparison.Ordinal))
+            {
+                c.targetField = newName;
+                changed = true;
+            }
+
+            if (sameTable && string.Equals(c.lookupKeyField, oldName, StringComparison.Ordinal))
+            {
+                c.lookupKeyField = newName;
+                changed = true;
+            }
+
+            if (!string.IsNullOrEmpty(c.expression))
+            {
+                string replaced = ReplaceFieldToken(c.expression, renamedTable, oldName, newName, sameTable);
+                if (!string.Equals(replaced, c.expression, StringComparison.Ordinal))
+                {
+                    c.expression = replaced;
+                    changed = true;
+                }
+            }
+
+            if (string.Equals(c.fkModule, renamedTable.moduleName, StringComparison.Ordinal) &&
+                string.Equals(c.fkTable, renamedTable.tableName, StringComparison.Ordinal) &&
+                string.Equals(c.fkField, oldName, StringComparison.Ordinal))
+            {
+                c.fkField = newName;
+                changed = true;
+            }
+
+            return changed;
+        }
+
+        private static string ReplaceFieldToken(
+            string expression,
+            ConfigTable renamedTable,
+            string oldName,
+            string newName,
+            bool sameTable)
+        {
+            string crossOld = renamedTable.moduleName + "/" + renamedTable.tableName + "." + oldName;
+            string crossNew = renamedTable.moduleName + "/" + renamedTable.tableName + "." + newName;
+            return TokenRegex.Replace(expression, match =>
+            {
+                string token = match.Groups[1].Value.Trim();
+                if (sameTable && string.Equals(token, oldName, StringComparison.Ordinal))
+                    return "{" + newName + "}";
+                if (string.Equals(token, crossOld, StringComparison.Ordinal))
+                    return "{" + crossNew + "}";
+                return match.Value;
+            });
+        }
+
         public static List<string> ValidateForeignKeys(ConfigTable table)
         {
             RefreshForeignKeyState(table);

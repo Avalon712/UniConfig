@@ -214,6 +214,11 @@ namespace UniConfig.Editor
             ["delete_col.need_select"] = new[] { "请先在下拉框中勾选要删除的列。", "Check columns to delete in the dropdown first." },
             ["delete_col.none"] = new[] { "没有可删除的列。", "No columns to delete." },
             ["delete_col.confirm"] = new[] { "确认删除以下 {0} 列？\n{1}", "Delete the following {0} column(s)?\n{1}" },
+            ["delete_col.constraints"] = new[]
+            {
+                "这些字段上的约束也会被删除：{0}",
+                "Constraints on these fields will also be deleted: {0}"
+            },
 
             // 设置窗口
             ["settings.code_gen"] = new[] { "代码生成", "Code Generation" },
@@ -324,7 +329,14 @@ namespace UniConfig.Editor
                 "引用表暂无字段定义，可手动填写字段名，或先打开该表加载。", "Ref table has no fields yet. Type field name or load that table first."
             },
             ["constraint.target_field"] = new[] { "目标字段", "Target Field" },
-            ["constraint.kind"] = new[] { "约束类型", "Type" },
+            ["constraint.reconfigure"] = new[] { "重新设置", "Reconfigure" },
+            ["constraint.drop"] = new[] { "删除约束", "Delete Constraints" },
+            ["constraint.type_changed.title"] = new[] { "约束失效", "Constraint Invalid" },
+            ["constraint.type_changed.msg"] = new[]
+            {
+                "字段 {0} 的类型已改变，原有约束已失效，需要重新设置。若不重新设置，将删除该字段的约束。",
+                "Field {0} changed type, so its constraints are no longer valid and must be set again. They will be deleted if you do not reconfigure them."
+            },
             ["constraint.kind_fk"] = new[] { "外键", "FK" },
             ["constraint.kind_formula"] = new[] { "公式", "Formula" },
             ["constraint.kind_range"] = new[] { "范围", "Range" },
