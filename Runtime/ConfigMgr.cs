@@ -184,23 +184,26 @@ namespace UniConfig
         /// <summary>
         /// 获取指定表的所有配置数据
         /// </summary>
-        public static CfgTableIterator<T> GetConfigs<T>() where T : IConfigTable
+        public static IReadOnlyList<T> GetConfigs<T>() where T : IConfigTable
         {
             if (_configs != null &&
                 TryResolveTableId(typeof(T), out int tableId) &&
-                _configs.TryGetValue(tableId, out object configs))
-                return IteratorOf<T>(configs);
-            return new CfgTableIterator<T>(Array.Empty<object>());
+                _configs.TryGetValue(tableId, out object configs) &&
+                configs is T[] rows)
+                return rows;
+            return Array.Empty<T>();
         }
 
         /// <summary>
         /// 按表 Id 获取配置（无需解析类型）。
         /// </summary>
-        public static CfgTableIterator<T> GetConfigs<T>(int tableId) where T : IConfigTable
+        public static IReadOnlyList<T> GetConfigs<T>(int tableId) where T : IConfigTable
         {
-            if (_configs != null && _configs.TryGetValue(tableId, out object configs))
-                return IteratorOf<T>(configs);
-            return new CfgTableIterator<T>(Array.Empty<object>());
+            if (_configs != null &&
+                _configs.TryGetValue(tableId, out object configs) &&
+                configs is T[] rows)
+                return rows;
+            return Array.Empty<T>();
         }
 
         /// <summary>
@@ -233,21 +236,17 @@ namespace UniConfig
             return rows.GetValue(0) is T item ? item : default;
         }
 
-        private static CfgTableIterator<T> IteratorOf<T>(object configs) where T : IConfigTable
-        {
-            if (configs is Array array)
-                return CfgTableIterator<T>.FromArray(array);
-            if (configs is IReadOnlyList<object> list)
-                return new CfgTableIterator<T>(list);
-            return new CfgTableIterator<T>(Array.Empty<object>());
-        }
-
         public static T GetConfig<T>(Predicate<T> condition) where T : IConfigTable
         {
             if (condition == null) return default;
-            foreach (T config in GetConfigs<T>())
+            IReadOnlyList<T> configs = GetConfigs<T>();
+            for (int i = 0; i < configs.Count; i++)
+            {
+                T config = configs[i];
                 if (condition.Invoke(config))
                     return config;
+            }
+
             return default;
         }
 
@@ -255,9 +254,14 @@ namespace UniConfig
         {
             List<T> configs = new();
             if (condition == null) return configs;
-            foreach (T config in GetConfigs<T>())
+            IReadOnlyList<T> rows = GetConfigs<T>();
+            for (int i = 0; i < rows.Count; i++)
+            {
+                T config = rows[i];
                 if (condition.Invoke(config))
                     configs.Add(config);
+            }
+
             return configs;
         }
 
@@ -265,9 +269,13 @@ namespace UniConfig
         {
             if (condition == null || result == null) return;
             result.Clear();
-            foreach (T config in GetConfigs<T>())
+            IReadOnlyList<T> rows = GetConfigs<T>();
+            for (int i = 0; i < rows.Count; i++)
+            {
+                T config = rows[i];
                 if (condition.Invoke(config))
                     result.Add(config);
+            }
         }
     }
 }

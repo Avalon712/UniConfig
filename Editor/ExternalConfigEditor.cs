@@ -163,48 +163,50 @@ namespace UniConfig.Editor
             if (_configsById == null) return;
             foreach (KeyValuePair<int, object> config in _configsById)
             {
-                List<object> items = (List<object>)config.Value;
-                Debug.Log(
-                    $"[Editor] Table: Id={config.Key}, Name={(items.Count > 0 ? items[0].GetType().FullName : string.Empty)}, Count={items.Count}");
+                if (config.Value is not Array items)
+                    continue;
+                string name = items.Length > 0 ? items.GetValue(0)?.GetType().FullName : string.Empty;
+                Debug.Log($"[Editor] Table: Id={config.Key}, Name={name}, Count={items.Length}");
             }
         }
 
-        public static CfgTableIterator<T> GetConfigs<T>() where T : IConfigTable
+        public static T[] GetConfigs<T>() where T : IConfigTable
         {
             EnsureLoaded();
-            if (_configsById == null)
-                return new CfgTableIterator<T>(Array.Empty<object>());
+            if (_configsById != null &&
+                TryResolveTableId(typeof(T), out int tableId) &&
+                _configsById.TryGetValue(tableId, out object configs) &&
+                configs is T[] rows)
+                return rows;
 
-            if (TryResolveTableId(typeof(T), out int tableId) &&
-                _configsById.TryGetValue(tableId, out object configs))
-                return new CfgTableIterator<T>((IReadOnlyList<object>)configs);
-
-            return new CfgTableIterator<T>(Array.Empty<object>());
+            return Array.Empty<T>();
         }
 
-        public static CfgTableIterator<T> GetConfigs<T>(int tableId) where T : IConfigTable
+        public static T[] GetConfigs<T>(int tableId) where T : IConfigTable
         {
             EnsureLoaded();
-            if (_configsById != null && _configsById.TryGetValue(tableId, out object configs))
-                return new CfgTableIterator<T>((IReadOnlyList<object>)configs);
-            return new CfgTableIterator<T>(Array.Empty<object>());
+            if (_configsById != null &&
+                _configsById.TryGetValue(tableId, out object configs) &&
+                configs is T[] rows)
+                return rows;
+            return Array.Empty<T>();
         }
 
         /// <summary>
         /// 按行号取得一条配置。这里的 Id 是表的行号，从 1 开始，与编辑器中的 # 列一致，不是表的 tableId。
-        /// 行序与保存顺序一致，行号减 1 即列表下标，直接按下标取出并转为 <typeparamref name="T"/>。
+        /// 行序与保存顺序一致，行号减 1 即数组下标，直接按下标取出。
         /// </summary>
         public static T GetConfigById<T>(int id) where T : IConfigTable
         {
             EnsureLoaded();
             if (id <= 0 || _configsById == null || !TryResolveTableId(typeof(T), out int tableId))
                 return default;
-            if (!_configsById.TryGetValue(tableId, out object value) || value is not List<object> rows)
+            if (!_configsById.TryGetValue(tableId, out object value) || value is not T[] rows)
                 return default;
             int index = id - 1;
-            if ((uint)index >= (uint)rows.Count)
+            if ((uint)index >= (uint)rows.Length)
                 return default;
-            return (T)rows[index];
+            return rows[index];
         }
 
         /// <summary>
@@ -216,10 +218,9 @@ namespace UniConfig.Editor
             EnsureLoaded();
             if (_configsById == null || !TryResolveTableId(typeof(T), out int tableId))
                 return default;
-            if (!_configsById.TryGetValue(tableId, out object value) || value is not List<object> rows ||
-                rows.Count == 0)
+            if (!_configsById.TryGetValue(tableId, out object value) || value is not T[] rows || rows.Length == 0)
                 return default;
-            return rows[0] is T item ? item : default;
+            return rows[0];
         }
 
         public static T GetConfig<T>(Predicate<T> condition) where T : IConfigTable
@@ -387,9 +388,9 @@ namespace UniConfig.Editor
                     try
                     {
                         ExportTableData data = EditorConfigMgr.BuildExportTableData(table);
-                        List<object> rows = new(data.Count);
+                        Array rows = Array.CreateInstance(data.ExportCsharpType, data.Count);
                         for (int i = 0; i < data.Count; i++)
-                            rows.Add(data.GetObject(i));
+                            rows.SetValue(data.GetObject(i), i);
 
                         byId[data.TableId] = rows;
                         if (data.ExportCsharpType != null)
