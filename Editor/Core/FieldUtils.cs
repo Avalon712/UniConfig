@@ -20,7 +20,8 @@ namespace UniConfig.Editor
             "double[][]",
             "Vector2", "Vector3", "Vector4", "Quaternion", "Vector2Int", "Vector3Int",
             "Color", "Color32",
-            "enum"
+            "enum",
+            "AnimationCurve"
         };
 
         public static readonly object[] DEFAULT_VALUES =
@@ -33,10 +34,11 @@ namespace UniConfig.Editor
             Array.Empty<double[]>(),
             Vector2.zero, Vector3.zero, Vector4.zero, Quaternion.identity, Vector2Int.zero, Vector3Int.zero,
             Color.clear, new Color32(0, 0, 0, 0),
+            null,
             null
         };
 
-        /// <summary>内置类型数量（不含裸 Enum 占位，自定义枚举接在其后）。</summary>
+        /// <summary>Enum 之前的类型数量。Enum 与 AnimationCurve 单独接入菜单。</summary>
         public static int BuiltinTypeCount => (int)SupportableFieldType.Enum;
 
         /// <summary>
@@ -76,6 +78,10 @@ namespace UniConfig.Editor
         /// </summary>
         public static object GetDefaultValue(SupportableFieldType fieldType)
         {
+            // 曲线是引用类型，不能把数组里的同一个实例交给编辑器，否则改一个格子会污染默认值。
+            if (fieldType == SupportableFieldType.AnimationCurve)
+                return new AnimationCurve();
+
             int index = (int)fieldType;
             return index >= 0 && index < DEFAULT_VALUES.Length ? DEFAULT_VALUES[index] : null;
         }
@@ -184,6 +190,14 @@ namespace UniConfig.Editor
                 }
             }
 
+            bool curveSelected = field.type == SupportableFieldType.AnimationCurve;
+            menu.AddItem(new GUIContent(UniConfigLoc.T("type_cat.unity") + "/AnimationCurve"), curveSelected, () =>
+            {
+                field.type = SupportableFieldType.AnimationCurve;
+                field.enumTypeFullName = string.Empty;
+                onSelected?.Invoke();
+            });
+
             menu.DropDown(activatorRect);
         }
 
@@ -214,11 +228,13 @@ namespace UniConfig.Editor
                                 !string.IsNullOrEmpty(currentField.enumTypeFullName) &&
                                 IndexOfEnum(enums, currentField.enumTypeFullName) < 0;
 
-            var options = new string[BuiltinTypeCount + enums.Count + (appendOrphan ? 1 : 0)];
+            int head = BuiltinTypeCount + 1;
+            var options = new string[head + enums.Count + (appendOrphan ? 1 : 0)];
             for (int i = 0; i < BuiltinTypeCount; i++)
                 options[i] = DISPLAY_NAMES[i];
+            options[BuiltinTypeCount] = GetDisplayName(SupportableFieldType.AnimationCurve);
             for (int i = 0; i < enums.Count; i++)
-                options[BuiltinTypeCount + i] = EnumTypeUtil.GetDisplayLabel(enums[i]);
+                options[head + i] = EnumTypeUtil.GetDisplayLabel(enums[i]);
             if (appendOrphan)
                 options[options.Length - 1] = EnumTypeUtil.GetDisplayLabel(currentField.enumTypeFullName);
             return options;
@@ -227,13 +243,15 @@ namespace UniConfig.Editor
         public static int GetTypePopupIndex(ConfigField field, string[] options = null)
         {
             if (field == null) return 0;
+            if (field.type == SupportableFieldType.AnimationCurve)
+                return BuiltinTypeCount;
             if (field.type != SupportableFieldType.Enum)
                 return Mathf.Clamp((int)field.type, 0, BuiltinTypeCount - 1);
 
             IReadOnlyList<string> enums = GetRegisteredEnumTypeFullNames();
             int idx = IndexOfEnum(enums, field.enumTypeFullName);
             if (idx >= 0)
-                return BuiltinTypeCount + idx;
+                return BuiltinTypeCount + 1 + idx;
 
             // 孤儿枚举在 options 末尾
             options ??= GetTypePopupOptions(field);
@@ -251,7 +269,14 @@ namespace UniConfig.Editor
                 return;
             }
 
-            int enumIndex = popupIndex - BuiltinTypeCount;
+            if (popupIndex == BuiltinTypeCount)
+            {
+                field.type = SupportableFieldType.AnimationCurve;
+                field.enumTypeFullName = string.Empty;
+                return;
+            }
+
+            int enumIndex = popupIndex - BuiltinTypeCount - 1;
             if (enumIndex >= 0 && enumIndex < enums.Count)
             {
                 field.type = SupportableFieldType.Enum;
@@ -400,6 +425,8 @@ namespace UniConfig.Editor
                         return ParseColor(value);
                     case SupportableFieldType.Color32:
                         return ParseColor32(value);
+                    case SupportableFieldType.AnimationCurve:
+                        return ParseAnimationCurve(value);
 
                     default:
                         throw new ArgumentOutOfRangeException(nameof(fieldType), fieldType, null);
@@ -608,6 +635,128 @@ namespace UniConfig.Editor
             if (value < 0) return 0;
             if (value > 255) return 255;
             return (byte)value;
+        }
+
+        /// <summary>
+        /// 把颜色写成稳定的 <c>#RRGGBBAA</c>，供调色板写回单元格。
+        /// </summary>
+        internal static string FormatColorCell(Color color)
+        {
+            Color32 c = color;
+            return string.Format(CultureInfo.InvariantCulture, "#{0:X2}{1:X2}{2:X2}{3:X2}", c.r, c.g, c.b, c.a);
+        }
+
+        internal static bool TryGetCellColor(string raw, SupportableFieldType type, out Color color)
+        {
+            color = default;
+            if (type != SupportableFieldType.Color && type != SupportableFieldType.Color32)
+                return false;
+
+            try
+            {
+                object value = ToValue(raw, type);
+                if (value is Color parsed)
+                    color = parsed;
+                else if (value is Color32 parsed32)
+                    color = parsed32;
+                else
+                    return false;
+                return true;
+            }
+            catch (FormatException)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// <c>preWrap,postWrap|time,value,inTangent,outTangent,inWeight,outWeight,weightedMode;...</c>
+        /// </summary>
+        internal static string FormatAnimationCurve(AnimationCurve curve)
+        {
+            if (curve == null)
+                curve = new AnimationCurve();
+
+            Keyframe[] keys = curve.keys ?? Array.Empty<Keyframe>();
+            string[] parts = new string[keys.Length];
+            for (int i = 0; i < keys.Length; i++)
+            {
+                Keyframe key = keys[i];
+                parts[i] = string.Join(",",
+                    key.time.ToString("R", CultureInfo.InvariantCulture),
+                    key.value.ToString("R", CultureInfo.InvariantCulture),
+                    key.inTangent.ToString("R", CultureInfo.InvariantCulture),
+                    key.outTangent.ToString("R", CultureInfo.InvariantCulture),
+                    key.inWeight.ToString("R", CultureInfo.InvariantCulture),
+                    key.outWeight.ToString("R", CultureInfo.InvariantCulture),
+                    ((int)key.weightedMode).ToString(CultureInfo.InvariantCulture));
+            }
+
+            return curve.preWrapMode + "," + curve.postWrapMode + "|" + string.Join(";", parts);
+        }
+
+        private static AnimationCurve ParseAnimationCurve(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return new AnimationCurve();
+
+            string text = value.Trim();
+            int bar = text.IndexOf('|');
+            if (bar < 0)
+                throw new FormatException("曲线缺少 '|'");
+
+            string[] wraps = text.Substring(0, bar).Split(',');
+            if (wraps.Length != 2)
+                throw new FormatException("曲线环绕模式需要 2 个值");
+
+            string keyPart = text.Substring(bar + 1);
+            Keyframe[] keys = keyPart.Length == 0 ? Array.Empty<Keyframe>() : ParseCurveKeys(keyPart);
+            AnimationCurve curve = new AnimationCurve(keys)
+            {
+                preWrapMode = ParseWrapMode(wraps[0]),
+                postWrapMode = ParseWrapMode(wraps[1])
+            };
+            return curve;
+        }
+
+        private static Keyframe[] ParseCurveKeys(string keyPart)
+        {
+            string[] rows = keyPart.Split(';');
+            Keyframe[] keys = new Keyframe[rows.Length];
+            for (int i = 0; i < rows.Length; i++)
+            {
+                string[] parts = rows[i].Split(',');
+                if (parts.Length != 7)
+                    throw new FormatException($"曲线关键帧需要 7 个分量，实际 {parts.Length} 个");
+
+                float time = float.Parse(parts[0], CultureInfo.InvariantCulture);
+                float keyValue = float.Parse(parts[1], CultureInfo.InvariantCulture);
+                float inTangent = float.Parse(parts[2], CultureInfo.InvariantCulture);
+                float outTangent = float.Parse(parts[3], CultureInfo.InvariantCulture);
+                float inWeight = float.Parse(parts[4], CultureInfo.InvariantCulture);
+                float outWeight = float.Parse(parts[5], CultureInfo.InvariantCulture);
+                int mode = int.Parse(parts[6], CultureInfo.InvariantCulture);
+                if (!Enum.IsDefined(typeof(WeightedMode), mode))
+                    throw new FormatException($"无效的 WeightedMode: {mode}");
+
+                keys[i] = new Keyframe(time, keyValue, inTangent, outTangent, inWeight, outWeight)
+                {
+                    weightedMode = (WeightedMode)mode
+                };
+            }
+
+            return keys;
+        }
+
+        private static WrapMode ParseWrapMode(string text)
+        {
+            string token = text.Trim();
+            if (Enum.TryParse(token, true, out WrapMode named) && Enum.IsDefined(typeof(WrapMode), named))
+                return named;
+            if (int.TryParse(token, NumberStyles.Integer, CultureInfo.InvariantCulture, out int raw) &&
+                Enum.IsDefined(typeof(WrapMode), raw))
+                return (WrapMode)raw;
+            throw new FormatException($"无效的 WrapMode: {text}");
         }
     }
 }

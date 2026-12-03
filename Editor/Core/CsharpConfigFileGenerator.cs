@@ -4,7 +4,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
-using UnityEditor;
 using UnityEngine;
 
 #endregion
@@ -27,7 +26,7 @@ namespace UniConfig.Editor
             _exportDirectory = exportDirectory ?? throw new ArgumentNullException(nameof(exportDirectory));
         }
 
-        public string Generate()
+        public (string path, bool changed) Generate()
         {
             string relativeDir = _exportDirectory.Replace('\\', '/').TrimEnd('/');
             if (!relativeDir.StartsWith("Assets/", StringComparison.Ordinal) &&
@@ -90,10 +89,20 @@ namespace UniConfig.Editor
             sb.AppendLine("}");
 
             string filePath = Path.Combine(absoluteDir, FileName);
-            File.WriteAllText(filePath, sb.ToString(), new UTF8Encoding(false));
-            AssetDatabase.Refresh();
-            Debug.Log($"[UniConfig] 已生成 {filePath}");
-            return filePath;
+            string content = sb.ToString();
+            bool changed = !File.Exists(filePath) ||
+                           !string.Equals(File.ReadAllText(filePath), content, StringComparison.Ordinal);
+            if (changed)
+            {
+                File.WriteAllText(filePath, content, new UTF8Encoding(false));
+                Debug.Log($"[UniConfig] 已生成 {filePath}");
+            }
+            else
+            {
+                Debug.Log($"[UniConfig] C# 无变化: {filePath}");
+            }
+
+            return (filePath, changed);
         }
 
         /// <summary>
@@ -207,6 +216,8 @@ namespace UniConfig.Editor
             {
                 ConfigField field = fields[i];
                 AppendXmlSummary(sb, "        ", field.remark);
+                if (field.type == SupportableFieldType.AnimationCurve)
+                    sb.AppendLine("        [MemoryPackAllowSerialize]");
                 sb.Append("        public readonly ")
                     .Append(FieldUtils.GetCsharpTypeName(field))
                     .Append(' ')
@@ -321,6 +332,8 @@ namespace UniConfig.Editor
                     return $"Cfg.Arr2DF({field.name})";
                 case SupportableFieldType.Array2D_Double:
                     return $"Cfg.Arr2DD({field.name})";
+                case SupportableFieldType.AnimationCurve:
+                    return $"Cfg.Curve({field.name})";
                 default:
                     return field.name;
             }
@@ -493,6 +506,11 @@ namespace UniConfig.Editor
 
         private static void AppendToStringHelpers(StringBuilder sb)
         {
+            sb.AppendLine("        internal static string Curve(AnimationCurve curve)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            return curve == null ? \"null\" : \"Curve(\" + curve.length + \")\";");
+            sb.AppendLine("        }");
+            sb.AppendLine();
             sb.AppendLine("        internal static string Num(float v) => v.ToString(\"F2\");");
             sb.AppendLine("        internal static string Num(double v) => v.ToString(\"F2\");");
             sb.AppendLine();

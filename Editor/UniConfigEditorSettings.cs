@@ -116,6 +116,11 @@ namespace UniConfig.Editor
         public List<TablePageSize> pageSizeEntries = new();
 
         /// <summary>
+        /// 每张表各列拖宽后的宽度。没有记录时用编辑器默认列宽。
+        /// </summary>
+        public List<TableColumnWidths> columnWidthEntries = new();
+
+        /// <summary>
         /// 编辑器界面语言：0=中文，1=English（默认中文）
         /// </summary>
         public int editorLanguage;
@@ -315,6 +320,150 @@ namespace UniConfig.Editor
                 string.Equals(entry.tableName, tableName, StringComparison.Ordinal));
             if (removed > 0)
                 SaveSettings();
+        }
+
+        public float GetColumnWidth(string moduleName, string tableName, string fieldName)
+        {
+            ColumnWidth entry = FindColumnWidth(moduleName, tableName, fieldName);
+            return entry == null ? 0f : entry.width;
+        }
+
+        public void SetColumnWidth(string moduleName, string tableName, string fieldName, float width, float minWidth)
+        {
+            if (string.IsNullOrEmpty(moduleName) || string.IsNullOrEmpty(tableName) ||
+                string.IsNullOrEmpty(fieldName))
+                return;
+
+            if (width <= minWidth + 0.5f)
+            {
+                RemoveColumnWidth(moduleName, tableName, fieldName);
+                return;
+            }
+
+            columnWidthEntries ??= new List<TableColumnWidths>();
+            TableColumnWidths table = FindColumnWidthTable(moduleName, tableName);
+            if (table == null)
+            {
+                table = new TableColumnWidths { moduleName = moduleName, tableName = tableName };
+                columnWidthEntries.Add(table);
+            }
+
+            table.columns ??= new List<ColumnWidth>();
+            ColumnWidth entry = FindColumnWidth(table, fieldName);
+            if (entry == null)
+            {
+                table.columns.Add(new ColumnWidth { field = fieldName, width = width });
+                SaveSettings();
+                return;
+            }
+
+            if (Mathf.Approximately(entry.width, width))
+                return;
+            entry.width = width;
+            SaveSettings();
+        }
+
+        public void RenameColumnWidthField(string moduleName, string tableName, string oldField, string newField)
+        {
+            ColumnWidth entry = FindColumnWidth(moduleName, tableName, oldField);
+            if (entry == null)
+                return;
+            entry.field = newField;
+            SaveSettings();
+        }
+
+        public void RemoveColumnWidth(string moduleName, string tableName, string fieldName)
+        {
+            TableColumnWidths table = FindColumnWidthTable(moduleName, tableName);
+            if (table?.columns == null)
+                return;
+            int removed = table.columns.RemoveAll(entry =>
+                entry != null && string.Equals(entry.field, fieldName, StringComparison.Ordinal));
+            if (removed > 0)
+                SaveSettings();
+        }
+
+        public void RenameColumnWidthsTable(string moduleName, string oldTableName, string newTableName)
+        {
+            TableColumnWidths entry = FindColumnWidthTable(moduleName, oldTableName);
+            if (entry == null)
+                return;
+            entry.tableName = newTableName;
+            SaveSettings();
+        }
+
+        public void RenameColumnWidthsModule(string oldModuleName, string newModuleName)
+        {
+            if (columnWidthEntries == null)
+                return;
+            bool changed = false;
+            foreach (TableColumnWidths entry in columnWidthEntries)
+            {
+                if (entry == null || !string.Equals(entry.moduleName, oldModuleName, StringComparison.Ordinal))
+                    continue;
+                entry.moduleName = newModuleName;
+                changed = true;
+            }
+
+            if (changed)
+                SaveSettings();
+        }
+
+        public void RemoveColumnWidths(string moduleName, string tableName)
+        {
+            if (columnWidthEntries == null)
+                return;
+            int removed = columnWidthEntries.RemoveAll(entry =>
+                entry != null &&
+                string.Equals(entry.moduleName, moduleName, StringComparison.Ordinal) &&
+                string.Equals(entry.tableName, tableName, StringComparison.Ordinal));
+            if (removed > 0)
+                SaveSettings();
+        }
+
+        public void RemoveColumnWidthsForModule(string moduleName)
+        {
+            if (columnWidthEntries == null)
+                return;
+            int removed = columnWidthEntries.RemoveAll(entry =>
+                entry != null && string.Equals(entry.moduleName, moduleName, StringComparison.Ordinal));
+            if (removed > 0)
+                SaveSettings();
+        }
+
+        private TableColumnWidths FindColumnWidthTable(string moduleName, string tableName)
+        {
+            if (columnWidthEntries == null || string.IsNullOrEmpty(moduleName) || string.IsNullOrEmpty(tableName))
+                return null;
+            for (int i = 0; i < columnWidthEntries.Count; i++)
+            {
+                TableColumnWidths entry = columnWidthEntries[i];
+                if (entry != null &&
+                    string.Equals(entry.moduleName, moduleName, StringComparison.Ordinal) &&
+                    string.Equals(entry.tableName, tableName, StringComparison.Ordinal))
+                    return entry;
+            }
+
+            return null;
+        }
+
+        private ColumnWidth FindColumnWidth(string moduleName, string tableName, string fieldName)
+        {
+            return FindColumnWidth(FindColumnWidthTable(moduleName, tableName), fieldName);
+        }
+
+        private static ColumnWidth FindColumnWidth(TableColumnWidths table, string fieldName)
+        {
+            if (table?.columns == null || string.IsNullOrEmpty(fieldName))
+                return null;
+            for (int i = 0; i < table.columns.Count; i++)
+            {
+                ColumnWidth entry = table.columns[i];
+                if (entry != null && string.Equals(entry.field, fieldName, StringComparison.Ordinal))
+                    return entry;
+            }
+
+            return null;
         }
 
         public void RemovePageSizeForModule(string moduleName)
@@ -651,6 +800,21 @@ namespace UniConfig.Editor
         public string moduleName;
         public string tableName;
         public int pageSize = UniConfigEditorSettings.DefaultPageSize;
+    }
+
+    [Serializable]
+    public sealed class TableColumnWidths
+    {
+        public string moduleName;
+        public string tableName;
+        public List<ColumnWidth> columns = new();
+    }
+
+    [Serializable]
+    public sealed class ColumnWidth
+    {
+        public string field;
+        public float width;
     }
 
     [Serializable]

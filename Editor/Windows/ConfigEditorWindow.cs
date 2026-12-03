@@ -29,8 +29,10 @@ namespace UniConfig.Editor
         private float _pageNavBudget = -1f;
         private const int VirtualRowOverscan = 8;
         private const float RowHeight = 20f;
-        private const float HeaderRowHeight = 18f;
-        private const float IndexColWidth = 40f;
+        private const float HeaderRowHeight = 26f;
+        private const float OpsRowHeight = 24f;
+        private const float ColumnResizeHandle = 6f;
+        private const float IndexColWidth = 56f;
         private const float RowReorderWidth = 40f;
         private const float RowDeleteWidth = 16f;
         private const float ColorTagColWidth = 22f;
@@ -48,6 +50,39 @@ namespace UniConfig.Editor
         private const string UiStateDataSearchKey = "UniConfig.UI.DataSearch";
         private const string RenameControlName = "UniConfigTreeRename";
         private readonly HashSet<string> _columnsToDelete = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, CurveCellState> _curveCells = new(StringComparer.Ordinal);
+        private int _headerEditField = -1;
+        private int _headerRemarkField = -1;
+        private bool _headerEditSawFocus;
+        private bool _headerEditSelectAll;
+        private string _headerEditBuffer;
+        private string _headerEditOriginal;
+        private string _resizeModule;
+        private string _resizeTable;
+        private string _resizeFieldName;
+        private float _resizeMin;
+        private float _resizeStartWidth;
+        private float _resizeStartMouseX;
+        private float _resizeLiveWidth;
+        private int _resizeControlId;
+        private int _headerDragField = -1;
+        private int _headerDragDropIndex = -1;
+        private int _headerDragControlId;
+        private bool _headerDragActive;
+        private Vector2 _headerDragPressScreen;
+        private string _headerDragModule;
+        private string _headerDragTable;
+        private Rect _headerDragViewportScreen;
+        private readonly List<HeaderDragSlot> _headerDragSlots = new();
+        private int _rowDragIndex = -1;
+        private int _rowDragDropIndex = -1;
+        private int _rowDragControlId;
+        private bool _rowDragActive;
+        private Vector2 _rowDragPressScreen;
+        private string _rowDragModule;
+        private string _rowDragTable;
+        private Rect _rowDragViewportScreen;
+        private readonly List<RowDragSlot> _rowDragSlots = new();
         private readonly HashSet<string> _expandedModules = new(StringComparer.Ordinal);
         private readonly HashSet<string> _searchColumns = new(StringComparer.Ordinal);
         private readonly HashSet<string> _visibleColumns = new(StringComparer.Ordinal);
@@ -59,6 +94,7 @@ namespace UniConfig.Editor
         private List<int> _displayRowIndices = new();
         private Vector2 _gridScroll;
         private GUIStyle _headerStyle;
+        private GUIStyle _columnTitleStyle;
         private GUIStyle _colMoveLeft;
         private GUIStyle _colMoveMid;
         private GUIStyle _colMoveRight;
@@ -128,6 +164,18 @@ namespace UniConfig.Editor
             ? new Color(0.17f, 0.36f, 0.53f, 1f)
             : new Color(0.24f, 0.48f, 0.90f, 0.35f);
 
+        private Color HeaderPressBg => EditorGUIUtility.isProSkin
+            ? new Color(0.34f, 0.34f, 0.34f, 1f)
+            : new Color(0.68f, 0.68f, 0.68f, 1f);
+
+        private Color HeaderDragBg => EditorGUIUtility.isProSkin
+            ? new Color(0.18f, 0.36f, 0.52f, 1f)
+            : new Color(0.62f, 0.78f, 0.95f, 1f);
+
+        private Color HeaderDropLine => EditorGUIUtility.isProSkin
+            ? new Color(0.40f, 0.72f, 1f, 1f)
+            : new Color(0.12f, 0.40f, 0.78f, 1f);
+
         private Color FkErrorCell => EditorGUIUtility.isProSkin
             ? new Color(0.42f, 0.22f, 0.22f, 1f)
             : new Color(1f, 0.78f, 0.78f, 1f);
@@ -140,9 +188,28 @@ namespace UniConfig.Editor
             ? new Color(0.95f, 0.62f, 0.62f, 1f)
             : new Color(0.78f, 0.28f, 0.28f, 1f);
 
+        private readonly ConfigEditHistory _history = new();
+        private ConfigUndoAnchor _undoAnchor;
+        private bool _handlingUnityUndo;
+        private int _suppressCellWrite;
+
         private void OnEnable()
         {
             minSize = new Vector2(800, 360);
+            _history.Changed = OnHistoryApplied;
+            _history.RefreshRow = RefreshHistoryRow;
+            _history.RemapColumn = RemapColumnName;
+            _history.ShowColumn = ShowHistoryColumn;
+            _history.HideColumn = HideHistoryColumn;
+            _history.Retarget = RetargetHistoryNames;
+            _history.Focus = FocusHistory;
+            _history.ClearSelection = ClearHistorySelection;
+            _history.RecordStep = RegisterHistoryStep;
+            _history.DiscardStep = DiscardHistoryStep;
+            _history.StepsCleared = ClearHistorySteps;
+            _undoAnchor = CreateInstance<ConfigUndoAnchor>();
+            _undoAnchor.hideFlags = HideFlags.HideInHierarchy | HideFlags.DontUnloadUnusedAsset;
+            Undo.undoRedoEvent += OnUnityUndoRedo;
             UniConfigEditorSettings.instance.EnsureDefaultRowColorTags();
             EditorConfigMgr.EnsureLoaded();
             titleContent = Content("UniConfig", null, "ScriptableObject Icon", "d_ScriptableObject Icon");
@@ -161,6 +228,14 @@ namespace UniConfig.Editor
 
         private void OnDisable()
         {
+            Undo.undoRedoEvent -= OnUnityUndoRedo;
+            ClearHistorySteps();
+            if (_undoAnchor != null)
+            {
+                DestroyImmediate(_undoAnchor);
+                _undoAnchor = null;
+            }
+
             if (_rangeDragActive)
             {
                 _rangeDragActive = false;
@@ -241,15 +316,32 @@ namespace UniConfig.Editor
 
         private void OnGUI()
         {
+            try
+            {
             EnsureStyles();
+            if (_suppressCellWrite > 0)
+            {
+                GUIUtility.keyboardControl = 0;
+                GUIUtility.hotControl = 0;
+                EditorGUIUtility.editingTextField = false;
+                GUI.FocusControl(null);
+            }
+            if (Event.current != null && !string.IsNullOrEmpty(_resizeFieldName))
+                EditorGUIUtility.AddCursorRect(new Rect(0f, 0f, position.width, position.height),
+                    MouseCursor.ResizeHorizontal);
+            UpdateHeaderDrag(Event.current);
+            UpdateRowDrag(Event.current);
+            if (Event.current != null && Event.current.type == EventType.MouseDown)
+                _history.NotePointerDown();
             if (_rangeDragActive && GUIUtility.hotControl == 0)
             {
                 _rangeDragActive = false;
                 EditorGUIUtility.SetWantsMouseJumping(0);
             }
 
-            // 必须在 TextField 之前拦截，否则 Enter 会被输入框吞掉
-            if (TryHandleRenameHotkeys())
+            // 必须在 TextField 之前拦截，否则 Enter 会被输入框吞掉。
+            // 撤销交给 Unity Undo，这里不再截 Ctrl+Z。
+            if (TryHandleRenameHotkeys() || TryHandleHeaderEditHotkeys())
                 return;
 
             Event guiEvent = Event.current;
@@ -302,6 +394,14 @@ namespace UniConfig.Editor
             }
 
             EndNumericEditFrame();
+            FinishColumnResizeIfReleased(Event.current);
+            _history.SealIfUnfocused(GUI.GetNameOfFocusedControl());
+            }
+            finally
+            {
+                if (_suppressCellWrite > 0)
+                    _suppressCellWrite--;
+            }
         }
 
         [MenuItem("UniConfig/Config Editor")]
@@ -345,6 +445,11 @@ namespace UniConfig.Editor
             if (ToolbarButton(UniConfigLoc.T("load"), UniConfigLoc.T("load.tip"), "Refresh", "d_Refresh"))
             {
                 EditorConfigMgr.Reload();
+                _history.Break();
+                // 重新加载会换成新的表对象，同步键不变的话不会再次发起读取，加载提示会一直停着。
+                _renameSyncKey = null;
+                _curveCells.Clear();
+                CancelHeaderEdit();
                 _status = UniConfigLoc.T("status.loaded_config");
                 Repaint();
             }
@@ -365,7 +470,9 @@ namespace UniConfig.Editor
                 {
                     PersistUiState();
                     string path = EditorConfigMgr.GenerateCsharp();
-                    _status = UniConfigLoc.F("status.generated", path);
+                    _status = EditorConfigMgr.ExportWaitsForCompile
+                        ? UniConfigLoc.F("status.generated_then_export", path)
+                        : UniConfigLoc.F("status.generated_and_exported", path);
                 });
 
             if (ToolbarButton(UniConfigLoc.T("export"), UniConfigLoc.T("export.tip"), "Prefab Icon", "d_Prefab Icon"))
@@ -673,6 +780,14 @@ namespace UniConfig.Editor
 
             TryAction(() =>
             {
+                ConfigModule module = EditorConfigMgr.GetModule(moduleName);
+                if (module?.tables != null)
+                {
+                    for (int i = 0; i < module.tables.Count; i++)
+                        EditorConfigMgr.EnsureTableDataLoaded(module.tables[i]);
+                }
+
+                _history.RecordModuleDeleted(module, UniConfigLoc.T("edit.delete_module"));
                 EditorConfigMgr.DeleteModule(moduleName);
                 _expandedModules.Remove(moduleName);
                 if (_selectedModule == moduleName)
@@ -697,6 +812,13 @@ namespace UniConfig.Editor
 
             TryAction(() =>
             {
+                ConfigModule module = EditorConfigMgr.GetModule(moduleName);
+                ConfigTable table = module?.FindTable(tableName);
+                if (table == null)
+                    return;
+                EditorConfigMgr.EnsureTableDataLoaded(table);
+                int index = module.tables.IndexOf(table);
+                _history.RecordTableDeleted(moduleName, table, index, UniConfigLoc.T("edit.delete_table"));
                 EditorConfigMgr.DeleteTable(moduleName, tableName);
                 if (_selectedModule == moduleName && _selectedTable == tableName)
                     _selectedTable = null;
@@ -794,6 +916,7 @@ namespace UniConfig.Editor
                     if (newName != module)
                     {
                         EditorConfigMgr.RenameModule(module, newName);
+                        _history.RecordModuleRenamed(module, newName, UniConfigLoc.T("edit.rename"));
                         if (_expandedModules.Remove(module))
                             _expandedModules.Add(newName);
                         if (_selectedModule == module)
@@ -806,6 +929,7 @@ namespace UniConfig.Editor
                     if (newName != table)
                     {
                         EditorConfigMgr.RenameTable(module, table, newName);
+                        _history.RecordTableRenamed(module, table, newName, UniConfigLoc.T("edit.rename"));
                         if (_selectedModule == module && _selectedTable == table)
                             _selectedTable = newName;
                         _status = UniConfigLoc.F("status.table_renamed", newName);
@@ -867,6 +991,8 @@ namespace UniConfig.Editor
             if (_renameSyncKey != syncKey)
             {
                 _renameSyncKey = syncKey;
+                CancelHeaderDrag();
+                CancelRowDrag();
                 ClearGridFocus();
                 _remarkFieldIndex = 0;
                 _dataPageIndex = 0;
@@ -1328,6 +1454,7 @@ namespace UniConfig.Editor
                 if (ToolbarButton(new Rect(x, bar.y, addRowW, bar.height), UniConfigLoc.T("add_row"),
                         UniConfigLoc.T("add_row.tip"), "Toolbar Plus", "d_Toolbar Plus"))
                 {
+                    _history.Break();
                     ConfigItem item = new();
                     foreach (ConfigField field in table.fields)
                         item.SetValue(field.name, FieldUtils.GetDefaultCellString(field));
@@ -1498,7 +1625,9 @@ namespace UniConfig.Editor
                 return;
             }
 
-            table.items.RemoveAt(oneBasedIndex - 1);
+            int index = oneBasedIndex - 1;
+            _history.RecordRowDeleted(table, index, table.items[index], UniConfigLoc.T("edit.delete_row"));
+            table.items.RemoveAt(index);
             table.cachedRowCount = table.items.Count;
             EditorConfigMgr.EnsureAutoRowId(table);
             _dirty = true;
@@ -1549,21 +1678,7 @@ namespace UniConfig.Editor
                     UniConfigLoc.T("delete"), UniConfigLoc.T("cancel")))
                 return;
 
-            foreach (string name in names)
-            {
-                RemoveField(table, name);
-                _searchColumns.Remove(name);
-                _visibleColumns.Remove(name);
-                _columnsToDelete.Remove(name);
-            }
-
-            table.MarkFkValidationDirty();
-            ConstraintEvaluator.EnsureForeignKeyState(table);
-
-            _dirty = true;
-            _status = UniConfigLoc.F("status.cols_deleted", names.Count);
-            SaveVisibleColumns(table);
-            MarkSearchDirty();
+            DeleteTrackedColumns(table, names);
         }
 
         /// <summary>
@@ -1603,11 +1718,11 @@ namespace UniConfig.Editor
         {
             EnsureItemFields(table);
             List<int> visibleFieldIndices = GetVisibleFieldIndices(table);
-            const float OpsRowHeight = 24f;
             float gridHeight = HeaderRowHeight + RowHeight + OpsRowHeight + 8;
             float headerH = Mathf.Min(gridHeight + 8f, Mathf.Max(0f, area.height));
             Rect view = ClampGridView(table, new Rect(area.x, area.y, area.width, headerH));
             RememberGridViewWidth(view);
+            RememberHeaderDragViewport(view);
             UpdateMiscRemarkWidth(table, visibleFieldIndices, false);
             float gridWidth = GetSpreadsheetContentWidth(table, visibleFieldIndices);
             _gridScroll = GUI.BeginScrollView(view, _gridScroll, new Rect(0f, 0f, gridWidth, gridHeight));
@@ -1637,7 +1752,6 @@ namespace UniConfig.Editor
                 gridRect.height -= warnH;
             }
 
-            const float OpsRowHeight = 24f;
             List<int> matched = _displayRowIndices ?? new List<int>();
             int pageSize = GetPageSize(table);
             int pageCount = matched.Count == 0
@@ -1683,6 +1797,7 @@ namespace UniConfig.Editor
                 needHScroll = gridWidth > gridView.width + 1f;
             }
 
+            RememberHeaderDragViewport(gridView);
             bool columnOpsChanged = false;
             Rect scrollView;
             float rowsTop;
@@ -1711,6 +1826,7 @@ namespace UniConfig.Editor
                 rowsTop = headerBlock;
             }
 
+            RememberRowDragViewport(scrollView);
             Rect contentRect = new(0f, 0f, gridWidth, scrollContentHeight);
             _gridScroll = reserveVerticalScrollbar
                 ? GUI.BeginScrollView(scrollView, _gridScroll, contentRect, false, false,
@@ -1723,6 +1839,8 @@ namespace UniConfig.Editor
             GetVirtualRowRange(scrollView, gridWidth, rowsTop, visibleRows, out int firstLocal, out int lastLocal);
             float y = rowsTop;
 
+            if (Event.current.type == EventType.Repaint)
+                _rowDragSlots.Clear();
             if (!columnOpsChanged && lastLocal >= firstLocal)
             {
                 bool highlight = !string.IsNullOrEmpty(_readySearchPattern);
@@ -1755,9 +1873,20 @@ namespace UniConfig.Editor
 
                     float indexWidth = IndexColumnWidth(table);
                     Rect indexRect = new(x, y, indexWidth, RowHeight);
-                    DrawCellBackground(indexRect, rowBg, true);
-                    GUI.Label(new Rect(indexRect.x, indexRect.y, IndexColWidth, RowHeight), (row + 1).ToString(),
-                        _headerStyle);
+                    Rect numberRect = new(indexRect.x, indexRect.y, IndexColWidth, RowHeight);
+                    Color numberBg = IsRowDragSource(table, row)
+                        ? (_rowDragActive ? HeaderDragBg : HeaderPressBg)
+                        : rowBg;
+                    DrawCellBackground(numberRect, numberBg, true);
+                    if (indexWidth - IndexColWidth > 0.5f)
+                        DrawCellBackground(
+                            new Rect(numberRect.xMax, indexRect.y, indexWidth - IndexColWidth, RowHeight), rowBg,
+                            true);
+                    EditorGUIUtility.AddCursorRect(numberRect, MouseCursor.MoveArrow);
+                    HandleRowDragPress(table, row, numberRect);
+                    RememberRowDragSlot(row, numberRect);
+                    DrawRowDropLine(x0, y, gridWidth, row, table.items.Count);
+                    GUI.Label(numberRect, (row + 1).ToString(), _headerStyle);
                     float actionX = indexRect.x + IndexColWidth;
                     if (ShowRowReorder(table))
                     {
@@ -1821,6 +1950,9 @@ namespace UniConfig.Editor
                             if (DrawRangeCell(fieldRect, table, row, field, item, rangeMin, rangeMax))
                                 _dirty = true;
                         }
+                        else if (DrawPaletteOrCurveCell(fieldRect, table, row, field, item))
+                        {
+                        }
                         else if (plainScalar)
                         {
                             string control = CellControlName(row, field.name);
@@ -1830,13 +1962,7 @@ namespace UniConfig.Editor
                             EditorGUI.BeginChangeCheck();
                             string value = EditorGUI.TextField(fieldRect, item.GetValue(field.name), _cellStyle);
                             if (EditorGUI.EndChangeCheck())
-                            {
-                                item.SetValue(field.name, value);
-                                ConstraintEvaluator.RecalculateRowFormulas(table, row);
-                                table.MarkFkValidationDirty();
-                                ConstraintEvaluator.EnsureForeignKeyState(table);
-                                _dirty = true;
-                            }
+                                AssignCell(table, row, field.name, value, CellControlName(row, field.name), true);
 
                             GUI.backgroundColor = prevBg;
                             if (string.Equals(GUI.GetNameOfFocusedControl(), control, StringComparison.Ordinal))
@@ -1847,13 +1973,7 @@ namespace UniConfig.Editor
                             EditorGUI.BeginChangeCheck();
                             string value = EditorGUI.TextField(fieldRect, item.GetValue(field.name), _cellStyle);
                             if (EditorGUI.EndChangeCheck())
-                            {
-                                item.SetValue(field.name, value);
-                                ConstraintEvaluator.RecalculateRowFormulas(table, row);
-                                table.MarkFkValidationDirty();
-                                ConstraintEvaluator.EnsureForeignKeyState(table);
-                                _dirty = true;
-                            }
+                                AssignCell(table, row, field.name, value, CellControlName(row, field.name), true);
                         }
 
                         // 在输入框之上画完整红框，对齐 TextField 区域（与选中高亮一致）
@@ -1875,15 +1995,107 @@ namespace UniConfig.Editor
         /// </summary>
         private float ColumnWidth(ConfigTable table, ConfigField field)
         {
+            float min = MinColumnWidth(table, field);
+            if (IsResizingColumn(table, field))
+                return Mathf.Max(min, _resizeLiveWidth);
+
+            float saved = table == null || field == null
+                ? 0f
+                : UniConfigEditorSettings.instance.GetColumnWidth(table.moduleName, table.tableName, field.name);
+            if (saved > 0f)
+                return Mathf.Max(min, saved);
+
+            if (table != null && table.misc && field != null && field.name == MiscTableSchema.RemarkField)
+                return Mathf.Max(min, _miscRemarkWidth);
+            return min;
+        }
+
+        /// <summary>不能比现在的列宽更窄：普通列 110，杂项名字列 1.5 倍，备注列 220。</summary>
+        private float MinColumnWidth(ConfigTable table, ConfigField field)
+        {
             if (table != null && table.misc && field != null)
             {
                 if (field.name == MiscTableSchema.RemarkField)
-                    return _miscRemarkWidth;
+                    return RemarkColMinWidth;
                 if (field.name == MiscTableSchema.NameField)
                     return ColWidth * MiscNameColWidthScale;
             }
 
             return ColWidth;
+        }
+
+        private bool IsResizingColumn(ConfigTable table, ConfigField field)
+        {
+            return table != null && field != null &&
+                   !string.IsNullOrEmpty(_resizeFieldName) &&
+                   string.Equals(_resizeModule, table.moduleName, StringComparison.Ordinal) &&
+                   string.Equals(_resizeTable, table.tableName, StringComparison.Ordinal) &&
+                   string.Equals(_resizeFieldName, field.name, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// 必须和按下时处于同一个表头分组里读取鼠标。窗口根部的坐标会多出左侧树的宽度，列会在按下的瞬间变宽。
+        /// </summary>
+        private void TrackColumnResize(Event e)
+        {
+            if (e == null || string.IsNullOrEmpty(_resizeFieldName))
+                return;
+
+            if (e.type == EventType.MouseDrag && e.button == 0)
+            {
+                _resizeLiveWidth = Mathf.Max(_resizeMin, _resizeStartWidth + e.mousePosition.x - _resizeStartMouseX);
+                e.Use();
+                Repaint();
+                return;
+            }
+
+            if (e.type != EventType.MouseUp || e.button != 0)
+                return;
+
+            _resizeLiveWidth = Mathf.Max(_resizeMin, _resizeStartWidth + e.mousePosition.x - _resizeStartMouseX);
+            CommitColumnResize();
+            e.Use();
+            Repaint();
+        }
+
+        private void FinishColumnResizeIfReleased(Event e)
+        {
+            if (e == null || e.type != EventType.MouseUp || e.button != 0 || string.IsNullOrEmpty(_resizeFieldName))
+                return;
+            CommitColumnResize();
+            e.Use();
+            Repaint();
+        }
+
+        private void CommitColumnResize()
+        {
+            UniConfigEditorSettings.instance.SetColumnWidth(
+                _resizeModule, _resizeTable, _resizeFieldName, _resizeLiveWidth, _resizeMin);
+            if (GUIUtility.hotControl == _resizeControlId)
+                GUIUtility.hotControl = 0;
+            _resizeFieldName = null;
+            _resizeControlId = 0;
+        }
+
+        private void DrawColumnResizeHandle(Rect headerCell, ConfigTable table, ConfigField field)
+        {
+            float block = HeaderRowHeight + RowHeight + OpsRowHeight;
+            Rect handle = new(headerCell.xMax - ColumnResizeHandle * 0.5f, headerCell.y, ColumnResizeHandle, block);
+            EditorGUIUtility.AddCursorRect(handle, MouseCursor.ResizeHorizontal);
+            Event e = Event.current;
+            if (e.type != EventType.MouseDown || e.button != 0 || !handle.Contains(e.mousePosition))
+                return;
+
+            _resizeModule = table.moduleName;
+            _resizeTable = table.tableName;
+            _resizeFieldName = field.name;
+            _resizeMin = MinColumnWidth(table, field);
+            _resizeStartWidth = headerCell.width;
+            _resizeStartMouseX = e.mousePosition.x;
+            _resizeLiveWidth = _resizeStartWidth;
+            _resizeControlId = GUIUtility.GetControlID(FocusType.Passive);
+            GUIUtility.hotControl = _resizeControlId;
+            e.Use();
         }
 
         /// <summary>
@@ -1971,16 +2183,28 @@ namespace UniConfig.Editor
             _virtualScrollY = _gridScroll.y;
         }
 
+        private static float _verticalBarThickness = 14f;
+        private static float _horizontalBarThickness = 14f;
+
         private static float VerticalBarThickness()
         {
+            // 右键菜单回调不在 OnGUI 里，这时不能读 GUI.skin。
+            if (Event.current == null)
+                return _verticalBarThickness;
+
             float width = GUI.skin.verticalScrollbar.fixedWidth;
-            return width >= 12f ? width : 14f;
+            _verticalBarThickness = width >= 12f ? width : 14f;
+            return _verticalBarThickness;
         }
 
         private static float HorizontalBarThickness()
         {
+            if (Event.current == null)
+                return _horizontalBarThickness;
+
             float height = GUI.skin.horizontalScrollbar.fixedHeight;
-            return height >= 8f ? height : 14f;
+            _horizontalBarThickness = height >= 8f ? height : 14f;
+            return _horizontalBarThickness;
         }
 
         private static bool IsEditingVirtualCell()
@@ -2168,6 +2392,7 @@ namespace UniConfig.Editor
             if (from < 0 || to < 0 || from >= table.items.Count || to >= table.items.Count)
                 return;
 
+            _history.Break();
             ConfigItem item = table.items[from];
             table.items.RemoveAt(from);
             table.items.Insert(to, item);
@@ -2188,64 +2413,28 @@ namespace UniConfig.Editor
             out float yEnd,
             out bool columnOpsChanged)
         {
-            const float OpsRowHeight = 24f;
             float y = yStart;
             columnOpsChanged = false;
+            TrackColumnResize(Event.current);
 
             float x = x0;
-            if (ShowColorTag(table))
-            {
-                DrawCellBackground(new Rect(x, y, ColorTagColWidth, HeaderRowHeight), HeaderBg, true);
-                x += ColorTagColWidth;
-            }
-
-            float indexWidth = IndexColumnWidth(table);
-            DrawCellBackground(new Rect(x, y, indexWidth, HeaderRowHeight), HeaderBg, true);
-            GUI.Label(new Rect(x, y, indexWidth, HeaderRowHeight), "#", _headerStyle);
-            x += indexWidth;
+            float fieldsHeaderWidth = (ShowColorTag(table) ? ColorTagColWidth : 0f) + IndexColumnWidth(table);
+            DrawCellBackground(new Rect(x, y, fieldsHeaderWidth, HeaderRowHeight), HeaderBg, true);
+            GUI.Label(new Rect(x, y, fieldsHeaderWidth, HeaderRowHeight), "fields", _headerStyle);
+            x += fieldsHeaderWidth;
+            float columnsStartX = x;
+            if (Event.current.type == EventType.Repaint)
+                _headerDragSlots.Clear();
             foreach (int fi in visibleFieldIndices)
             {
                 ConfigField field = table.fields[fi];
                 float colWidth = ColumnWidth(table, field);
                 Rect nameRect = new(x, y, colWidth, HeaderRowHeight);
-                DrawCellBackground(nameRect, HeaderBg, true);
-                bool lockAutoId = UniConfigEditorSettings.instance.IsAutoRowIdField(field.name);
-                bool lockName = lockAutoId || table.misc;
+                DrawCellBackground(nameRect, HeaderCellColor(table, fi), true);
+                bool lockName = UniConfigEditorSettings.instance.IsAutoRowIdField(field.name) || table.misc;
                 bool remarkColumn = table.misc && field.name == MiscTableSchema.RemarkField;
-                EditorGUI.BeginChangeCheck();
-                string newName;
-                if (remarkColumn)
-                {
-                    GUI.Label(Inset(nameRect, 1), UniConfigLoc.T("remark"), _headerStyle);
-                    newName = field.name;
-                }
-                else if (lockName)
-                {
-                    EditorGUI.BeginDisabledGroup(true);
-                    newName = EditorGUI.TextField(Inset(nameRect, 1), field.name, _cellStyle);
-                    EditorGUI.EndDisabledGroup();
-                }
-                else
-                {
-                    GUI.SetNextControlName(FieldNameControl(fi));
-                    newName = EditorGUI.TextField(Inset(nameRect, 1), field.name, _cellStyle);
-                }
-
-                bool nameChanged = EditorGUI.EndChangeCheck();
-                if (!lockName && nameChanged)
-                    if (newName != field.name && FieldUtils.IsValidIdentifier(newName) &&
-                        table.GetFieldIndex(newName) < 0)
-                    {
-                        string old = field.name;
-                        RenameField(table, old, newName);
-                        field.name = newName;
-                        RemapColumnName(old, newName);
-                        table.MarkFkValidationDirty();
-                        ConstraintEvaluator.EnsureForeignKeyState(table);
-                        _dirty = true;
-                        MarkSearchDirty();
-                    }
-
+                DrawFieldNameHeader(nameRect, table, field, fi, lockName, remarkColumn);
+                RememberHeaderDragSlot(fi, nameRect);
                 x += colWidth;
             }
 
@@ -2262,6 +2451,7 @@ namespace UniConfig.Editor
                 float colWidth = ColumnWidth(table, field);
                 Rect typeRect = new(x, y, colWidth, RowHeight);
                 DrawCellBackground(typeRect, HeaderBg, true);
+                HandleFieldContextClick(table, fi, typeRect);
                 Rect typeButtonRect = Inset(typeRect, 1);
                 if (table.misc || UniConfigEditorSettings.instance.IsAutoRowIdField(field.name))
                 {
@@ -2290,6 +2480,7 @@ namespace UniConfig.Editor
                         if (!typeChanged)
                             return;
 
+                        _history.Break();
                         string cellDefault = FieldUtils.GetDefaultCellString(capturedField);
                         if (capturedTable.items != null)
                         {
@@ -2332,6 +2523,7 @@ namespace UniConfig.Editor
                 float colWidth = ColumnWidth(table, table.fields[fi]);
                 Rect op = new(x, y, colWidth, OpsRowHeight);
                 DrawCellBackground(op, HeaderBg, true);
+                HandleFieldContextClick(table, fi, op);
                 if (DrawColumnOps(op, table, fi))
                 {
                     columnOpsChanged = true;
@@ -2343,6 +2535,7 @@ namespace UniConfig.Editor
 
             y += OpsRowHeight;
             yEnd = y;
+            DrawHeaderDropLine(table, visibleFieldIndices, columnsStartX, yStart, yEnd);
         }
 
         /// <summary>
@@ -2369,6 +2562,7 @@ namespace UniConfig.Editor
                         new GUIContent("<<", UniConfigLoc.T("move_front")), _colMoveLeft))
                 {
                     MoveField(table, fieldIndex, front);
+                    _history.Break();
                     _dirty = true;
                     return true;
                 }
@@ -2380,6 +2574,7 @@ namespace UniConfig.Editor
                         new GUIContent("<", UniConfigLoc.T("move_left")), _colMoveMid))
                 {
                     SwapFields(table, fieldIndex, fieldIndex - 1);
+                    _history.Break();
                     _dirty = true;
                     return true;
                 }
@@ -2391,6 +2586,7 @@ namespace UniConfig.Editor
                         new GUIContent(">", UniConfigLoc.T("move_right")), _colMoveMid))
                 {
                     SwapFields(table, fieldIndex, fieldIndex + 1);
+                    _history.Break();
                     _dirty = true;
                     return true;
                 }
@@ -2402,6 +2598,7 @@ namespace UniConfig.Editor
                         new GUIContent(">>", UniConfigLoc.T("move_back")), _colMoveRight))
                 {
                     MoveField(table, fieldIndex, count - 1);
+                    _history.Break();
                     _dirty = true;
                     return true;
                 }
@@ -2688,10 +2885,751 @@ namespace UniConfig.Editor
             return "UniConfigFieldName_" + fieldIndex;
         }
 
-        private static string FocusedFieldRemark(ConfigTable table)
+        /// <summary>有备注时，鼠标停在字段名上会显示备注。</summary>
+        private static GUIContent FieldTitleContent(string title, ConfigField field)
+        {
+            string remark = field?.remark?.Trim();
+            return string.IsNullOrEmpty(remark)
+                ? new GUIContent(title ?? string.Empty)
+                : new GUIContent(title ?? string.Empty, remark);
+        }
+
+        private void DrawFieldNameHeader(Rect nameRect, ConfigTable table, ConfigField field, int fieldIndex,
+            bool lockName, bool remarkColumn)
+        {
+            DrawColumnResizeHandle(nameRect, table, field);
+            Rect labelRect = nameRect;
+            labelRect.xMax -= ColumnResizeHandle * 0.5f;
+            if (remarkColumn)
+            {
+                GUI.Label(labelRect, FieldTitleContent(UniConfigLoc.T("remark"), field), _columnTitleStyle);
+                return;
+            }
+
+            Event e = Event.current;
+            bool canDrag = !table.misc && !remarkColumn;
+            Rect dragRect = labelRect;
+            dragRect.xMax = Mathf.Max(dragRect.xMin, dragRect.xMax - ColumnResizeHandle);
+            if (canDrag && _headerEditField < 0)
+                EditorGUIUtility.AddCursorRect(dragRect, MouseCursor.MoveArrow);
+            HandleFieldContextClick(table, fieldIndex, labelRect);
+            if (canDrag && _headerEditField < 0 && e.type == EventType.MouseDown && e.button == 0 &&
+                e.clickCount < 2 && dragRect.Contains(e.mousePosition))
+            {
+                _headerRemarkField = fieldIndex;
+                _remarkFieldIndex = fieldIndex;
+                BeginHeaderDrag(table, fieldIndex);
+                e.Use();
+            }
+
+            if (lockName)
+            {
+                GUI.Label(labelRect, FieldTitleContent(field.name, field), _columnTitleStyle);
+                return;
+            }
+
+            string control = FieldNameControl(fieldIndex);
+            bool editing = _headerEditField == fieldIndex;
+            if (!editing && e.type == EventType.MouseDown && e.button == 0 && labelRect.Contains(e.mousePosition))
+            {
+                _headerRemarkField = fieldIndex;
+                if (e.clickCount >= 2)
+                {
+                    CancelHeaderDrag();
+                    BeginHeaderRename(table, fieldIndex, false);
+                    editing = true;
+                    e.Use();
+                }
+            }
+
+            if (!editing)
+            {
+                GUI.Label(labelRect, FieldTitleContent(field.name, field), _columnTitleStyle);
+                return;
+            }
+
+            GUI.SetNextControlName(control);
+            if (!_headerEditSawFocus)
+                EditorGUI.FocusTextInControl(control);
+            _headerEditBuffer = EditorGUI.TextField(Inset(labelRect, 1), _headerEditBuffer ?? field.name, _columnTitleStyle);
+            if (GUI.GetNameOfFocusedControl() == control)
+            {
+                if (_headerEditSelectAll && TrySelectAllFocusedText())
+                    _headerEditSelectAll = false;
+                _headerEditSawFocus = true;
+            }
+            else if (_headerEditSawFocus && e.type == EventType.Repaint)
+                CommitHeaderEdit(table);
+        }
+
+        /// <summary>
+        /// 把表头切到内联重命名。新字段会顺带全选默认名，方便直接覆盖。
+        /// </summary>
+        private void BeginHeaderRename(ConfigTable table, int fieldIndex, bool selectAll)
+        {
+            if (table?.fields == null || fieldIndex < 0 || fieldIndex >= table.fields.Count)
+                return;
+
+            ConfigField field = table.fields[fieldIndex];
+            _headerEditField = fieldIndex;
+            _headerRemarkField = fieldIndex;
+            _remarkFieldIndex = fieldIndex;
+            _headerEditBuffer = field.name;
+            _headerEditOriginal = field.name;
+            _headerEditSawFocus = false;
+            _headerEditSelectAll = selectAll;
+        }
+
+        private static FieldInfo _recycledEditorField;
+        private static bool _recycledEditorResolved;
+
+        private static bool TrySelectAllFocusedText()
+        {
+            TextEditor editor = RecycledTextEditor();
+            if (editor == null || string.IsNullOrEmpty(editor.text))
+            {
+                int id = GUIUtility.keyboardControl;
+                if (id == 0)
+                    return false;
+                editor = (TextEditor)GUIUtility.GetStateObject(typeof(TextEditor), id);
+            }
+
+            if (editor == null || string.IsNullOrEmpty(editor.text))
+                return false;
+
+            editor.SelectAll();
+            return editor.cursorIndex != editor.selectIndex;
+        }
+
+        /// <summary>EditorGUI.TextField 用的是内部回收编辑器，全选要作用在它上面。</summary>
+        private static TextEditor RecycledTextEditor()
+        {
+            if (!_recycledEditorResolved)
+            {
+                _recycledEditorResolved = true;
+                _recycledEditorField = typeof(EditorGUI).GetField(
+                    "s_RecycledEditor",
+                    BindingFlags.Static | BindingFlags.NonPublic);
+            }
+
+            return _recycledEditorField?.GetValue(null) as TextEditor;
+        }
+
+        /// <summary>把指定列滚进表格视口，新列在最右侧时也能直接改名。</summary>
+        private void ScrollFieldIntoView(ConfigTable table, int fieldIndex)
+        {
+            if (table?.fields == null)
+                return;
+
+            List<int> visible = GetVisibleFieldIndices(table);
+            float x = (ShowColorTag(table) ? ColorTagColWidth : 0f) + IndexColumnWidth(table);
+            float width = 0f;
+            bool found = false;
+            for (int i = 0; i < visible.Count; i++)
+            {
+                int fi = visible[i];
+                if (fi < 0 || fi >= table.fields.Count)
+                    continue;
+
+                float col = ColumnWidth(table, table.fields[fi]);
+                if (fi == fieldIndex)
+                {
+                    width = col;
+                    found = true;
+                    break;
+                }
+
+                x += col;
+            }
+
+            if (!found)
+                return;
+
+            float viewWidth = _gridViewWidth > 1f
+                ? _gridViewWidth
+                : Mathf.Max(ColWidth, position.width - TreePaneWidth);
+            viewWidth = Mathf.Max(ColWidth, viewWidth - VerticalBarThickness());
+            float right = x + width + GridScrollPadX;
+            if (right > _gridScroll.x + viewWidth)
+                _gridScroll.x = right - viewWidth;
+            if (_gridScroll.x > x)
+                _gridScroll.x = Mathf.Max(0f, x);
+        }
+
+        private struct HeaderDragSlot
+        {
+            public int FieldIndex;
+            public Rect ScreenRect;
+        }
+
+        private void UpdateHeaderDrag(Event e)
+        {
+            _headerDragControlId = GUIUtility.GetControlID("UniConfigHeaderDrag".GetHashCode(), FocusType.Passive);
+            if (_headerDragField < 0 || e == null)
+                return;
+
+            EditorGUIUtility.AddCursorRect(new Rect(0f, 0f, position.width, position.height), MouseCursor.MoveArrow);
+            if (e.type == EventType.KeyDown && e.keyCode == KeyCode.Escape)
+            {
+                CancelHeaderDrag();
+                e.Use();
+                Repaint();
+                return;
+            }
+
+            Vector2 screen = GUIUtility.GUIToScreenPoint(e.mousePosition);
+            if (e.type == EventType.MouseDrag && e.button == 0 &&
+                (GUIUtility.hotControl == _headerDragControlId || GUIUtility.hotControl == 0))
+            {
+                if (!_headerDragActive && (screen - _headerDragPressScreen).sqrMagnitude >= 16f)
+                    _headerDragActive = true;
+                if (_headerDragActive)
+                    UpdateHeaderDropIndex(screen);
+                e.Use();
+                Repaint();
+                return;
+            }
+
+            if (_headerDragActive && e.type == EventType.Repaint)
+            {
+                UpdateHeaderDropIndex(screen);
+                AutoScrollHeaderDrag(screen);
+            }
+
+            if (e.type != EventType.MouseUp || e.button != 0)
+                return;
+            if (GUIUtility.hotControl != _headerDragControlId && GUIUtility.hotControl != 0)
+            {
+                CancelHeaderDrag();
+                return;
+            }
+
+            if (_headerDragActive)
+                FinishHeaderDrag();
+            CancelHeaderDrag();
+            e.Use();
+            Repaint();
+        }
+
+        private void BeginHeaderDrag(ConfigTable table, int fieldIndex)
+        {
+            if (table == null)
+                return;
+            _headerDragField = fieldIndex;
+            _headerDragDropIndex = fieldIndex;
+            _headerDragActive = false;
+            _headerDragPressScreen = GUIUtility.GUIToScreenPoint(Event.current.mousePosition);
+            _headerDragModule = table.moduleName;
+            _headerDragTable = table.tableName;
+            GUIUtility.hotControl = _headerDragControlId;
+            Repaint();
+        }
+
+        private void CancelHeaderDrag()
+        {
+            if (GUIUtility.hotControl == _headerDragControlId)
+                GUIUtility.hotControl = 0;
+            _headerDragField = -1;
+            _headerDragDropIndex = -1;
+            _headerDragActive = false;
+            _headerDragModule = null;
+            _headerDragTable = null;
+        }
+
+        private struct RowDragSlot
+        {
+            public int RowIndex;
+            public Rect ScreenRect;
+        }
+
+        private void UpdateRowDrag(Event e)
+        {
+            _rowDragControlId = GUIUtility.GetControlID("UniConfigRowDrag".GetHashCode(), FocusType.Passive);
+            if (_rowDragIndex < 0 || e == null)
+                return;
+
+            EditorGUIUtility.AddCursorRect(new Rect(0f, 0f, position.width, position.height), MouseCursor.MoveArrow);
+            if (e.type == EventType.KeyDown && e.keyCode == KeyCode.Escape)
+            {
+                CancelRowDrag();
+                e.Use();
+                Repaint();
+                return;
+            }
+
+            Vector2 screen = GUIUtility.GUIToScreenPoint(e.mousePosition);
+            if (e.type == EventType.MouseDrag && e.button == 0 &&
+                (GUIUtility.hotControl == _rowDragControlId || GUIUtility.hotControl == 0))
+            {
+                if (!_rowDragActive && (screen - _rowDragPressScreen).sqrMagnitude >= 16f)
+                    _rowDragActive = true;
+                if (_rowDragActive)
+                    UpdateRowDropIndex(screen);
+                e.Use();
+                Repaint();
+                return;
+            }
+
+            if (_rowDragActive && e.type == EventType.Repaint)
+            {
+                UpdateRowDropIndex(screen);
+                AutoScrollRowDrag(screen);
+            }
+
+            if (e.type != EventType.MouseUp || e.button != 0)
+                return;
+            if (GUIUtility.hotControl != _rowDragControlId && GUIUtility.hotControl != 0)
+            {
+                CancelRowDrag();
+                return;
+            }
+
+            if (_rowDragActive)
+                FinishRowDrag();
+            CancelRowDrag();
+            e.Use();
+            Repaint();
+        }
+
+        private void HandleRowDragPress(ConfigTable table, int row, Rect numberRect)
+        {
+            Event e = Event.current;
+            if (e.type != EventType.MouseDown || e.button != 0 || !numberRect.Contains(e.mousePosition))
+                return;
+            if (_headerDragField >= 0)
+                return;
+            if (GUIUtility.hotControl != 0 && GUIUtility.hotControl != _rowDragControlId)
+                return;
+
+            BeginRowDrag(table, row);
+            e.Use();
+        }
+
+        private void BeginRowDrag(ConfigTable table, int row)
+        {
+            if (table == null)
+                return;
+            _rowDragIndex = row;
+            _rowDragDropIndex = row;
+            _rowDragActive = false;
+            _rowDragPressScreen = GUIUtility.GUIToScreenPoint(Event.current.mousePosition);
+            _rowDragModule = table.moduleName;
+            _rowDragTable = table.tableName;
+            GUIUtility.hotControl = _rowDragControlId;
+            Repaint();
+        }
+
+        private void CancelRowDrag()
+        {
+            if (GUIUtility.hotControl == _rowDragControlId)
+                GUIUtility.hotControl = 0;
+            _rowDragIndex = -1;
+            _rowDragDropIndex = -1;
+            _rowDragActive = false;
+            _rowDragModule = null;
+            _rowDragTable = null;
+        }
+
+        private void FinishRowDrag()
+        {
+            ConfigTable table = CurrentTable();
+            if (!IsRowDragTable(table) || table.items == null)
+                return;
+            int from = _rowDragIndex;
+            int count = table.items.Count;
+            if (from < 0 || from >= count)
+                return;
+
+            int dest = Mathf.Clamp(_rowDragDropIndex, 0, count);
+            int insert = from < dest ? dest - 1 : dest;
+            if (insert == from)
+                return;
+
+            MoveRow(table, from, insert);
+        }
+
+        private void UpdateRowDropIndex(Vector2 screen)
+        {
+            if (_rowDragSlots.Count == 0)
+                return;
+
+            RowDragSlot first = _rowDragSlots[0];
+            if (screen.y < first.ScreenRect.yMin)
+            {
+                _rowDragDropIndex = first.RowIndex;
+                return;
+            }
+
+            for (int i = 0; i < _rowDragSlots.Count; i++)
+            {
+                Rect rect = _rowDragSlots[i].ScreenRect;
+                if (screen.y > rect.yMax)
+                    continue;
+
+                if (screen.y <= rect.center.y)
+                    _rowDragDropIndex = _rowDragSlots[i].RowIndex;
+                else if (i + 1 < _rowDragSlots.Count)
+                    _rowDragDropIndex = _rowDragSlots[i + 1].RowIndex;
+                else
+                    _rowDragDropIndex = _rowDragSlots[i].RowIndex + 1;
+                return;
+            }
+
+            RowDragSlot last = _rowDragSlots[_rowDragSlots.Count - 1];
+            _rowDragDropIndex = last.RowIndex + 1;
+        }
+
+        private void AutoScrollRowDrag(Vector2 screen)
+        {
+            Rect view = _rowDragViewportScreen;
+            if (view.height <= 1f)
+                return;
+
+            const float edge = 24f;
+            const float speed = 14f;
+            float delta = 0f;
+            if (screen.y < view.yMin + edge)
+                delta = -speed;
+            else if (screen.y > view.yMax - edge)
+                delta = speed;
+            if (Mathf.Abs(delta) < 0.01f)
+                return;
+
+            float next = Mathf.Max(0f, _gridScroll.y + delta);
+            if (Mathf.Abs(next - _gridScroll.y) < 0.01f)
+                return;
+            _gridScroll.y = next;
+            Repaint();
+        }
+
+        private void RememberRowDragViewport(Rect view)
+        {
+            if (Event.current.type != EventType.Repaint || view.height <= 1f)
+                return;
+            Vector2 min = GUIUtility.GUIToScreenPoint(view.min);
+            Vector2 max = GUIUtility.GUIToScreenPoint(view.max);
+            _rowDragViewportScreen = Rect.MinMaxRect(min.x, min.y, max.x, max.y);
+        }
+
+        private void RememberRowDragSlot(int rowIndex, Rect rect)
+        {
+            if (Event.current.type != EventType.Repaint || rect.height <= 0f)
+                return;
+            Vector2 min = GUIUtility.GUIToScreenPoint(rect.min);
+            Vector2 max = GUIUtility.GUIToScreenPoint(rect.max);
+            _rowDragSlots.Add(new RowDragSlot
+            {
+                RowIndex = rowIndex,
+                ScreenRect = Rect.MinMaxRect(min.x, min.y, max.x, max.y)
+            });
+        }
+
+        private bool IsRowDragTable(ConfigTable table)
+        {
+            return table != null &&
+                   string.Equals(_rowDragModule, table.moduleName, StringComparison.Ordinal) &&
+                   string.Equals(_rowDragTable, table.tableName, StringComparison.Ordinal);
+        }
+
+        private bool IsRowDragSource(ConfigTable table, int row)
+        {
+            return _rowDragIndex == row && IsRowDragTable(table);
+        }
+
+        private void DrawRowDropLine(float x, float y, float width, int row, int rowCount)
+        {
+            if (Event.current.type != EventType.Repaint || !_rowDragActive)
+                return;
+            ConfigTable table = CurrentTable();
+            if (!IsRowDragTable(table) || rowCount <= 0)
+                return;
+
+            int from = _rowDragIndex;
+            if (from < 0 || from >= rowCount)
+                return;
+            int dest = Mathf.Clamp(_rowDragDropIndex, 0, rowCount);
+            int insert = from < dest ? dest - 1 : dest;
+            if (insert == from)
+                return;
+
+            if (row == dest)
+                EditorGUI.DrawRect(new Rect(x, y - 1f, width, 2f), HeaderDropLine);
+            else if (dest >= rowCount && row == rowCount - 1)
+                EditorGUI.DrawRect(new Rect(x, y + RowHeight - 1f, width, 2f), HeaderDropLine);
+        }
+
+        private void FinishHeaderDrag()
+        {
+            ConfigTable table = CurrentTable();
+            if (!IsHeaderDragTable(table) || table.fields == null)
+                return;
+            int from = _headerDragField;
+            int count = table.fields.Count;
+            if (from < 0 || from >= count)
+                return;
+
+            int dest = Mathf.Clamp(_headerDragDropIndex, 0, count);
+            int insert = from < dest ? dest - 1 : dest;
+            if (insert == from)
+                return;
+
+            _history.Break();
+            MoveField(table, from, insert);
+            _remarkFieldIndex = RemapMovedIndex(_remarkFieldIndex, from, insert);
+            _headerRemarkField = RemapMovedIndex(_headerRemarkField, from, insert);
+            if (_headerEditField >= 0)
+                _headerEditField = RemapMovedIndex(_headerEditField, from, insert);
+            _dirty = true;
+        }
+
+        private static int RemapMovedIndex(int index, int from, int insert)
+        {
+            if (index < 0)
+                return index;
+            if (index == from)
+                return insert;
+            if (from < insert)
+            {
+                if (index > from && index <= insert)
+                    return index - 1;
+            }
+            else if (index >= insert && index < from)
+            {
+                return index + 1;
+            }
+
+            return index;
+        }
+
+        private void UpdateHeaderDropIndex(Vector2 screen)
+        {
+            if (_headerDragSlots.Count == 0)
+                return;
+
+            HeaderDragSlot first = _headerDragSlots[0];
+            if (screen.x < first.ScreenRect.xMin)
+            {
+                _headerDragDropIndex = first.FieldIndex;
+                return;
+            }
+
+            for (int i = 0; i < _headerDragSlots.Count; i++)
+            {
+                Rect rect = _headerDragSlots[i].ScreenRect;
+                if (screen.x > rect.xMax)
+                    continue;
+
+                if (screen.x <= rect.center.x)
+                    _headerDragDropIndex = _headerDragSlots[i].FieldIndex;
+                else if (i + 1 < _headerDragSlots.Count)
+                    _headerDragDropIndex = _headerDragSlots[i + 1].FieldIndex;
+                else
+                    _headerDragDropIndex = CurrentTable()?.fields?.Count ?? _headerDragSlots[i].FieldIndex + 1;
+                return;
+            }
+
+            _headerDragDropIndex = CurrentTable()?.fields?.Count ?? 0;
+        }
+
+        private void AutoScrollHeaderDrag(Vector2 screen)
+        {
+            Rect view = _headerDragViewportScreen;
+            if (view.width <= 1f)
+                return;
+
+            const float edge = 28f;
+            const float speed = 18f;
+            float delta = 0f;
+            if (screen.x < view.xMin + edge)
+                delta = -speed;
+            else if (screen.x > view.xMax - edge)
+                delta = speed;
+            if (Mathf.Abs(delta) < 0.01f)
+                return;
+
+            float next = Mathf.Max(0f, _gridScroll.x + delta);
+            if (Mathf.Abs(next - _gridScroll.x) < 0.01f)
+                return;
+            _gridScroll.x = next;
+            Repaint();
+        }
+
+        private void RememberHeaderDragViewport(Rect view)
+        {
+            if (Event.current.type != EventType.Repaint || view.width <= 1f)
+                return;
+            Vector2 min = GUIUtility.GUIToScreenPoint(view.min);
+            Vector2 max = GUIUtility.GUIToScreenPoint(view.max);
+            _headerDragViewportScreen = Rect.MinMaxRect(min.x, min.y, max.x, max.y);
+        }
+
+        private void RememberHeaderDragSlot(int fieldIndex, Rect rect)
+        {
+            if (Event.current.type != EventType.Repaint || rect.width <= 0f)
+                return;
+            Vector2 min = GUIUtility.GUIToScreenPoint(rect.min);
+            Vector2 max = GUIUtility.GUIToScreenPoint(rect.max);
+            _headerDragSlots.Add(new HeaderDragSlot
+            {
+                FieldIndex = fieldIndex,
+                ScreenRect = Rect.MinMaxRect(min.x, min.y, max.x, max.y)
+            });
+        }
+
+        private bool IsHeaderDragTable(ConfigTable table)
+        {
+            return table != null &&
+                   string.Equals(_headerDragModule, table.moduleName, StringComparison.Ordinal) &&
+                   string.Equals(_headerDragTable, table.tableName, StringComparison.Ordinal);
+        }
+
+        private Color HeaderCellColor(ConfigTable table, int fieldIndex)
+        {
+            if (!IsHeaderDragTable(table) || _headerDragField != fieldIndex)
+                return HeaderBg;
+            return _headerDragActive ? HeaderDragBg : HeaderPressBg;
+        }
+
+        private void DrawHeaderDropLine(ConfigTable table, List<int> visible, float columnsStartX, float yStart,
+            float yEnd)
+        {
+            if (Event.current.type != EventType.Repaint || !_headerDragActive || !IsHeaderDragTable(table))
+                return;
+            if (visible == null || table.fields == null)
+                return;
+
+            int from = _headerDragField;
+            int count = table.fields.Count;
+            if (from < 0 || from >= count)
+                return;
+            int dest = Mathf.Clamp(_headerDragDropIndex, 0, count);
+            int insert = from < dest ? dest - 1 : dest;
+            if (insert == from)
+                return;
+
+            float x = columnsStartX;
+            for (int i = 0; i < visible.Count; i++)
+            {
+                int fi = visible[i];
+                if (fi >= dest)
+                {
+                    EditorGUI.DrawRect(new Rect(x - 1f, yStart, 2f, Mathf.Max(2f, yEnd - yStart)), HeaderDropLine);
+                    return;
+                }
+
+                if (fi >= 0 && fi < count)
+                    x += ColumnWidth(table, table.fields[fi]);
+            }
+
+            EditorGUI.DrawRect(new Rect(x - 1f, yStart, 2f, Mathf.Max(2f, yEnd - yStart)), HeaderDropLine);
+        }
+
+        private void HandleFieldContextClick(ConfigTable table, int fieldIndex, Rect rect)
+        {
+            Event e = Event.current;
+            if (table == null || table.misc || e.type != EventType.ContextClick || !rect.Contains(e.mousePosition))
+                return;
+            if (table.fields == null || fieldIndex < 0 || fieldIndex >= table.fields.Count)
+                return;
+            if (_headerEditField == fieldIndex)
+                return;
+
+            ShowFieldHeaderMenu(table, fieldIndex);
+            e.Use();
+        }
+
+        private void ShowFieldHeaderMenu(ConfigTable table, int fieldIndex)
+        {
+            string fieldName = table.fields[fieldIndex].name;
+            bool locked = UniConfigEditorSettings.instance.IsAutoRowIdField(fieldName);
+            GenericMenu menu = new();
+            menu.AddItem(new GUIContent(UniConfigLoc.T("field.add")), false, () => InsertFieldAfter(table, fieldName));
+            if (locked)
+                menu.AddDisabledItem(new GUIContent(UniConfigLoc.T("field.delete")));
+            else
+                menu.AddItem(new GUIContent(UniConfigLoc.T("field.delete")), false,
+                    () => DeleteSingleField(table, fieldName));
+            menu.ShowAsContext();
+        }
+
+        private void InsertFieldAfter(ConfigTable table, string fieldName)
+        {
+            if (table == null)
+                return;
+            int index = table.GetFieldIndex(fieldName);
+            AddField(table, index < 0 ? -1 : index + 1);
+        }
+
+        private bool TryHandleHeaderEditHotkeys()
+        {
+            if (_headerEditField < 0)
+                return false;
+
+            Event e = Event.current;
+            if (e.type != EventType.KeyDown)
+                return false;
+
+            bool isEnter = e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter ||
+                           e.character == '\n' || e.character == '\r';
+            bool isEscape = e.keyCode == KeyCode.Escape;
+            if (!isEnter && !isEscape)
+                return false;
+
+            e.Use();
+            if (isEscape)
+                CancelHeaderEdit();
+            else
+                CommitHeaderEdit(CurrentTable());
+            Repaint();
+            return true;
+        }
+
+        private void CommitHeaderEdit(ConfigTable table)
+        {
+            int index = _headerEditField;
+            string newName = (_headerEditBuffer ?? string.Empty).Trim();
+            string oldName = _headerEditOriginal;
+            CancelHeaderEdit();
+            if (table?.fields == null || index < 0 || index >= table.fields.Count)
+                return;
+
+            ConfigField field = table.fields[index];
+            oldName ??= field.name;
+            if (newName == oldName || !FieldUtils.IsValidIdentifier(newName) || table.GetFieldIndex(newName) >= 0)
+                return;
+
+            RenameField(table, oldName, newName);
+            field.name = newName;
+            RemapColumnName(table, oldName, newName);
+            _history.RecordFieldRenamed(table, oldName, newName, UniConfigLoc.T("edit.rename"));
+            table.MarkFkValidationDirty();
+            ConstraintEvaluator.EnsureForeignKeyState(table);
+            _dirty = true;
+            MarkSearchDirty();
+        }
+
+        private void CancelHeaderEdit()
+        {
+            _headerEditField = -1;
+            _headerEditBuffer = null;
+            _headerEditOriginal = null;
+            _headerEditSawFocus = false;
+            _headerEditSelectAll = false;
+            GUIUtility.keyboardControl = 0;
+            EditorGUIUtility.editingTextField = false;
+        }
+
+        private string FocusedFieldRemark(ConfigTable table)
         {
             if (table == null || table.misc || table.fields == null)
                 return null;
+
+            if (_headerEditField >= 0 && table.fields != null &&
+                _headerEditField < table.fields.Count)
+                return table.fields[_headerEditField].remark ?? string.Empty;
+            if (_headerRemarkField >= 0 && table.fields != null &&
+                _headerRemarkField < table.fields.Count)
+                return table.fields[_headerRemarkField].remark ?? string.Empty;
 
             string focused = GUI.GetNameOfFocusedControl();
             const string prefix = "UniConfigFieldName_";
@@ -2757,11 +3695,40 @@ namespace UniConfig.Editor
             }
         }
 
-        private void RemapColumnName(string oldName, string newName)
+        private void RemapColumnName(ConfigTable table, string oldName, string newName)
         {
-            if (_searchColumns.Remove(oldName)) _searchColumns.Add(newName);
-            if (_visibleColumns.Remove(oldName)) _visibleColumns.Add(newName);
-            SaveVisibleColumns(CurrentTable());
+            if (table == null || string.IsNullOrEmpty(oldName) || string.IsNullOrEmpty(newName) ||
+                string.Equals(oldName, newName, StringComparison.Ordinal))
+                return;
+
+            if (CurrentTable() == table)
+            {
+                if (_searchColumns.Remove(oldName))
+                    _searchColumns.Add(newName);
+                if (_visibleColumns.Remove(oldName))
+                    _visibleColumns.Add(newName);
+                if (_columnsToDelete.Remove(oldName))
+                    _columnsToDelete.Add(newName);
+                SaveVisibleColumns(table);
+            }
+            else if (UniConfigEditorSettings.instance.TryGetVisibleColumns(
+                         table.moduleName, table.tableName, out List<string> columns))
+            {
+                bool changed = false;
+                for (int i = 0; i < columns.Count; i++)
+                {
+                    if (!string.Equals(columns[i], oldName, StringComparison.Ordinal))
+                        continue;
+                    columns[i] = newName;
+                    changed = true;
+                }
+
+                if (changed)
+                    UniConfigEditorSettings.instance.SetVisibleColumns(table.moduleName, table.tableName, columns);
+            }
+
+            UniConfigEditorSettings.instance.RenameColumnWidthField(
+                table.moduleName, table.tableName, oldName, newName);
         }
 
         #endregion
@@ -2869,7 +3836,7 @@ namespace UniConfig.Editor
                     {
                         if (_rangeEditKey == controlName)
                         {
-                            changed |= CommitRangeInput(table, row, field, item, _rangeEditText, rangeMin, rangeMax);
+                            changed |= CommitRangeInput(table, row, field, item, _rangeEditText, rangeMin, rangeMax, controlName);
                             stored = item.GetValue(field.name) ?? string.Empty;
                         }
 
@@ -2882,7 +3849,7 @@ namespace UniConfig.Editor
                         double start = parsedOk ? parsed : rangeMin;
                         _rangeDragValue = ConstraintEvaluator.ClampScalar(start, rangeMin, rangeMax, field.type);
                         if (parsedOk && _rangeDragValue != start)
-                            changed |= CommitRangeValue(table, row, field, item, stored, _rangeDragValue);
+                            changed |= CommitRangeValue(table, row, field, item, _rangeDragValue, null);
                         evt.Use();
                     }
 
@@ -2894,7 +3861,7 @@ namespace UniConfig.Editor
                             rangeMin, rangeMax, evt.delta.x, integer);
                         _rangeDragValue = ConstraintEvaluator.ClampScalar(
                             _rangeDragValue, rangeMin, rangeMax, field.type);
-                        changed |= CommitRangeValue(table, row, field, item, item.GetValue(field.name), _rangeDragValue);
+                        changed |= CommitRangeValue(table, row, field, item, _rangeDragValue, null);
                         evt.Use();
                     }
 
@@ -2965,7 +3932,7 @@ namespace UniConfig.Editor
                     NumericExpression.FitsType(typedValue, field.type))
                 {
                     double clamped = ConstraintEvaluator.ClampScalar(typedValue, rangeMin, rangeMax, field.type);
-                    changed |= CommitRangeValue(table, row, field, item, item.GetValue(field.name), clamped);
+                    changed |= CommitRangeValue(table, row, field, item, clamped, controlName);
                     if (clamped != typedValue)
                         _rangeEditText = ConstraintEvaluator.FormatScalar(clamped, field.type);
                 }
@@ -2976,7 +3943,7 @@ namespace UniConfig.Editor
             }
             else if (editing && !focusedNow)
             {
-                changed |= CommitRangeInput(table, row, field, item, _rangeEditText, rangeMin, rangeMax);
+                changed |= CommitRangeInput(table, row, field, item, _rangeEditText, rangeMin, rangeMax, controlName);
                 _rangeEditKey = null;
             }
 
@@ -3013,7 +3980,8 @@ namespace UniConfig.Editor
             ConfigItem item,
             string raw,
             double rangeMin,
-            double rangeMax)
+            double rangeMax,
+            string control)
         {
             if (item == null || string.IsNullOrWhiteSpace(raw))
                 return false;
@@ -3022,7 +3990,7 @@ namespace UniConfig.Editor
             {
                 double number = Convert.ToDouble(boxed, System.Globalization.CultureInfo.InvariantCulture);
                 double clamped = ConstraintEvaluator.ClampScalar(number, rangeMin, rangeMax, field.type);
-                bool changed = CommitRangeValue(table, row, field, item, item.GetValue(field.name), clamped);
+                bool changed = CommitRangeValue(table, row, field, item, clamped, control);
                 ClearNumericStatus(field.type);
                 return changed;
             }
@@ -3033,10 +4001,7 @@ namespace UniConfig.Editor
                 return false;
             }
 
-            item.SetValue(field.name, raw);
-            ConstraintEvaluator.RecalculateRowFormulas(table, row);
-            table.MarkFkValidationDirty();
-            ConstraintEvaluator.EnsureForeignKeyState(table);
+            AssignCell(table, row, field.name, raw, control, true);
             NoteNumericStatus(status, field.type);
             return true;
         }
@@ -3064,7 +4029,8 @@ namespace UniConfig.Editor
                             _rangeEditTable.items[_rangeEditRow],
                             _rangeEditText,
                             _rangeEditMin,
-                            _rangeEditMax))
+                            _rangeEditMax,
+                            _rangeEditKey))
                         _dirty = true;
                 }
 
@@ -3122,11 +4088,7 @@ namespace UniConfig.Editor
                 return;
             if (NumericExpression.TryGetCommittedText(raw, edit.Type, out string committed, out NumericEvalStatus status))
             {
-                item.SetValue(edit.FieldName, committed);
-                ConstraintEvaluator.RecalculateRowFormulas(edit.Table, edit.Row);
-                edit.Table.MarkFkValidationDirty();
-                ConstraintEvaluator.EnsureForeignKeyState(edit.Table);
-                _dirty = true;
+                AssignCell(edit.Table, edit.Row, edit.FieldName, committed, edit.ControlName, true);
                 ClearNumericStatus(edit.Type);
                 Repaint();
                 return;
@@ -3166,21 +4128,18 @@ namespace UniConfig.Editor
             public Rect ScreenRect;
         }
 
-        private static bool CommitRangeValue(
+        private bool CommitRangeValue(
             ConfigTable table,
             int row,
             ConfigField field,
             ConfigItem item,
-            string stored,
-            double value)
+            double value,
+            string control)
         {
             string formatted = ConstraintEvaluator.FormatScalar(value, field.type);
-            if (string.Equals(stored, formatted, StringComparison.Ordinal))
+            if (item == null || string.Equals(item.GetValue(field.name), formatted, StringComparison.Ordinal))
                 return false;
-            item.SetValue(field.name, formatted);
-            ConstraintEvaluator.RecalculateRowFormulas(table, row);
-            table.MarkFkValidationDirty();
-            ConstraintEvaluator.EnsureForeignKeyState(table);
+            AssignCell(table, row, field.name, formatted, control, true);
             return true;
         }
 
@@ -3226,6 +4185,15 @@ namespace UniConfig.Editor
             {
                 alignment = TextAnchor.MiddleCenter,
                 fontSize = 10
+            };
+            _columnTitleStyle = new GUIStyle(EditorStyles.boldLabel)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = 12,
+                fontStyle = FontStyle.Bold,
+                clipping = TextClipping.Clip,
+                padding = new RectOffset(4, 4, 0, 0),
+                margin = new RectOffset(0, 0, 0, 0)
             };
 
             _colMoveLeft = TightColumnMoveStyle(EditorStyles.miniButtonLeft);
@@ -3316,6 +4284,11 @@ namespace UniConfig.Editor
             _selectedTable = tableName;
             _expandedModules.Add(moduleName);
             _dataPageIndex = 0;
+            _curveCells.Clear();
+            CancelHeaderEdit();
+            CancelHeaderDrag();
+            CancelRowDrag();
+            _headerRemarkField = -1;
             ClearGridFocus();
 
             ConfigTable table = EditorConfigMgr.GetModule(moduleName)?.FindTable(tableName);
@@ -3330,6 +4303,78 @@ namespace UniConfig.Editor
             foreach (ConfigField field in table.fields)
                 if (!item.fieldData.ContainsKey(field.name))
                     item.SetValue(field.name, FieldUtils.GetDefaultCellString(field));
+        }
+
+        /// <summary>
+        /// Color / Color32 用调色板，AnimationCurve 用曲线编辑器。解析失败时返回 false，交给文本框。
+        /// </summary>
+        private bool DrawPaletteOrCurveCell(Rect fieldRect, ConfigTable table, int row, ConfigField field, ConfigItem item)
+        {
+            if (field.type == SupportableFieldType.Color || field.type == SupportableFieldType.Color32)
+            {
+                string raw = item.GetValue(field.name);
+                if (!FieldUtils.TryGetCellColor(raw, field.type, out Color current))
+                    return false;
+
+                EditorGUI.BeginChangeCheck();
+                Color next = EditorGUI.ColorField(fieldRect, GUIContent.none, current, true, true, false);
+                if (EditorGUI.EndChangeCheck())
+                {
+                    string formatted = FieldUtils.FormatColorCell(next);
+                    if (!string.Equals(formatted, raw, StringComparison.OrdinalIgnoreCase))
+                        AssignCell(table, row, field.name, formatted, null, true);
+                }
+
+                return true;
+            }
+
+            if (field.type != SupportableFieldType.AnimationCurve)
+                return false;
+
+            string curveRaw = item.GetValue(field.name) ?? string.Empty;
+            string key = table.moduleName + "\n" + table.tableName + "\n" + row + "\n" + field.name;
+            if (!_curveCells.TryGetValue(key, out CurveCellState state) ||
+                !string.Equals(state.SyncedText, curveRaw, StringComparison.Ordinal))
+            {
+                AnimationCurve parsed;
+                try
+                {
+                    parsed = (AnimationCurve)FieldUtils.ToValue(curveRaw, field);
+                }
+                catch (FormatException)
+                {
+                    return false;
+                }
+
+                state = new CurveCellState
+                {
+                    Curve = parsed,
+                    SyncedText = curveRaw,
+                    Rendered = FieldUtils.FormatAnimationCurve(parsed)
+                };
+                _curveCells[key] = state;
+            }
+
+            AnimationCurve edited = EditorGUI.CurveField(fieldRect, state.Curve);
+            if (edited == null)
+                edited = new AnimationCurve();
+            state.Curve = edited;
+            string now = FieldUtils.FormatAnimationCurve(edited);
+            if (!string.Equals(now, state.Rendered, StringComparison.Ordinal))
+            {
+                AssignCell(table, row, field.name, now, null, true);
+                state.SyncedText = now;
+                state.Rendered = now;
+            }
+
+            return true;
+        }
+
+        private sealed class CurveCellState
+        {
+            public AnimationCurve Curve;
+            public string SyncedText;
+            public string Rendered;
         }
 
         /// <summary>
@@ -3350,10 +4395,29 @@ namespace UniConfig.Editor
                     ConfigField temp = parsed ??
                                        new ConfigField(MiscTableSchema.ValueField, SupportableFieldType.Int32);
                     ConfigItem captured = item;
+                    int capturedRow = row;
+                    ConfigTable capturedTable = table;
                     FieldUtils.ShowTypeDropdownMenu(fieldRect, temp, () =>
                     {
-                        captured.SetValue(MiscTableSchema.TypeField, MiscTableSchema.FormatType(temp));
-                        captured.SetValue(MiscTableSchema.ValueField, FieldUtils.GetDefaultCellString(temp));
+                        string oldType = captured.GetValue(MiscTableSchema.TypeField) ?? string.Empty;
+                        string oldValue = captured.GetValue(MiscTableSchema.ValueField) ?? string.Empty;
+                        string newType = MiscTableSchema.FormatType(temp);
+                        string newValue = FieldUtils.GetDefaultCellString(temp);
+                        _history.BeginCellBatch(capturedTable, capturedRow);
+                        try
+                        {
+                            captured.SetValue(MiscTableSchema.TypeField, newType);
+                            _history.RecordCell(capturedTable, capturedRow, MiscTableSchema.TypeField, oldType,
+                                newType, null);
+                            captured.SetValue(MiscTableSchema.ValueField, newValue);
+                            _history.RecordCell(capturedTable, capturedRow, MiscTableSchema.ValueField, oldValue,
+                                newValue, null);
+                        }
+                        finally
+                        {
+                            _history.EndCellBatch();
+                        }
+
                         _dirty = true;
                         Repaint();
                     });
@@ -3378,6 +4442,9 @@ namespace UniConfig.Editor
                 return true;
             }
 
+            if (DrawPaletteOrCurveCell(fieldRect, table, row, valueField, item))
+                return true;
+
             bool scalar = ConstraintEvaluator.IsScalarNumeric(valueField.type, out _);
             string control = CellControlName(row, field.name);
             string raw = item.GetValue(MiscTableSchema.ValueField);
@@ -3393,10 +4460,7 @@ namespace UniConfig.Editor
             string value = EditorGUI.TextField(fieldRect, raw, _cellStyle);
             GUI.backgroundColor = prevBg;
             if (EditorGUI.EndChangeCheck())
-            {
-                item.SetValue(MiscTableSchema.ValueField, value);
-                _dirty = true;
-            }
+                AssignCell(table, row, MiscTableSchema.ValueField, value, control, false);
 
             focused = string.Equals(GUI.GetNameOfFocusedControl(), control, StringComparison.Ordinal);
             if (scalar && focused)
@@ -3434,10 +4498,7 @@ namespace UniConfig.Editor
                 EditorGUI.BeginChangeCheck();
                 Enum next = EditorGUI.EnumFlagsField(fieldRect, currentEnum);
                 if (EditorGUI.EndChangeCheck() && !Equals(next, currentEnum))
-                {
-                    item.SetValue(field.name, next.ToString());
-                    OnEnumCellChanged(table, row);
-                }
+                    AssignCell(table, row, field.name, next.ToString(), null, true);
 
                 return true;
             }
@@ -3469,10 +4530,7 @@ namespace UniConfig.Editor
             EditorGUI.BeginChangeCheck();
             int newEnumIndex = EditorGUI.Popup(fieldRect, enumIndex, enumNames);
             if (EditorGUI.EndChangeCheck() && newEnumIndex >= 0 && newEnumIndex < enumNames.Length)
-            {
-                item.SetValue(field.name, enumNames[newEnumIndex]);
-                OnEnumCellChanged(table, row);
-            }
+                AssignCell(table, row, field.name, enumNames[newEnumIndex], null, true);
 
             return true;
         }
@@ -3497,10 +4555,15 @@ namespace UniConfig.Editor
             return -1;
         }
 
-        private void AddField(ConfigTable table)
+        private void AddField(ConfigTable table, int insertIndex = -1)
         {
-            if (table == null || table.misc)
+            if (table == null || table.misc || table.fields == null)
                 return;
+            CancelHeaderDrag();
+            if (_headerEditField >= 0)
+                CommitHeaderEdit(table);
+            _history.Break();
+
             string baseName = "field";
             string name = baseName;
             int index = 1;
@@ -3510,14 +4573,59 @@ namespace UniConfig.Editor
                 index++;
             }
 
-            table.fields.Add(new ConfigField(name, SupportableFieldType.Int32));
-            foreach (ConfigItem item in table.items)
-                item.SetValue(name, FieldUtils.GetDefaultCellString(table.fields[table.fields.Count - 1]));
+            ConfigField created = new(name, SupportableFieldType.Int32);
+            int newIndex;
+            if (insertIndex < 0 || insertIndex >= table.fields.Count)
+            {
+                table.fields.Add(created);
+                newIndex = table.fields.Count - 1;
+            }
+            else
+            {
+                table.fields.Insert(insertIndex, created);
+                newIndex = insertIndex;
+            }
+
+            if (table.items != null)
+            {
+                string defaultValue = FieldUtils.GetDefaultCellString(created);
+                foreach (ConfigItem item in table.items)
+                    item.SetValue(name, defaultValue);
+            }
+
             _searchColumns.Add(name);
             _visibleColumns.Add(name);
             SaveVisibleColumns(table);
             _dirty = true;
             MarkSearchDirty();
+            BeginHeaderRename(table, newIndex, true);
+            if (newIndex >= table.fields.Count - 1)
+                _remarkListScroll.y = float.MaxValue;
+            ScrollFieldIntoView(table, newIndex);
+        }
+
+        private void DeleteSingleField(ConfigTable table, string fieldName)
+        {
+            if (table == null || table.misc || string.IsNullOrEmpty(fieldName))
+                return;
+            int index = table.GetFieldIndex(fieldName);
+            if (index < 0)
+                return;
+            if (UniConfigEditorSettings.instance.IsAutoRowIdField(fieldName))
+            {
+                EditorUtility.DisplayDialog(UniConfigLoc.T("delete_col.title"),
+                    UniConfigLoc.T("delete_col.id_locked"), UniConfigLoc.T("ok"));
+                return;
+            }
+
+            string message = UniConfigLoc.F("delete_col.confirm", 1, fieldName);
+            if (ConstraintEvaluator.FieldHasConstraint(table, fieldName))
+                message += "\n\n" + UniConfigLoc.F("delete_col.constraints", fieldName);
+            if (!EditorUtility.DisplayDialog(UniConfigLoc.T("delete_col.title"), message,
+                    UniConfigLoc.T("delete"), UniConfigLoc.T("cancel")))
+                return;
+
+            DeleteTrackedColumns(table, new List<string> { fieldName });
         }
 
         private static void RenameField(ConfigTable table, string oldName, string newName)
@@ -3540,6 +4648,7 @@ namespace UniConfig.Editor
             foreach (ConfigItem item in table.items)
                 item.fieldData.Remove(fieldName);
             ConstraintEvaluator.RemoveConstraintsOnField(table, fieldName);
+            UniConfigEditorSettings.instance.RemoveColumnWidth(table.moduleName, table.tableName, fieldName);
         }
 
         private static void SwapFields(ConfigTable table, int a, int b)
@@ -3557,6 +4666,403 @@ namespace UniConfig.Editor
             table.fields.RemoveAt(from);
             finalIndex = Mathf.Clamp(finalIndex, 0, table.fields.Count);
             table.fields.Insert(finalIndex, field);
+        }
+
+        private int RegisterHistoryStep(string label)
+        {
+            if (_undoAnchor == null || _handlingUnityUndo)
+                return -1;
+
+            string name = "UniConfig/" + (label ?? string.Empty);
+            Undo.IncrementCurrentGroup();
+            Undo.RegisterCompleteObjectUndo(_undoAnchor, name);
+            _undoAnchor.Bump();
+            EditorUtility.SetDirty(_undoAnchor);
+            Undo.SetCurrentGroupName(name);
+            Undo.FlushUndoRecordObjects();
+            return Undo.GetCurrentGroup();
+        }
+
+        private void DiscardHistoryStep()
+        {
+            if (_undoAnchor == null || _handlingUnityUndo || Undo.isProcessing)
+                return;
+            string name = Undo.GetCurrentGroupName();
+            if (string.IsNullOrEmpty(name) || !name.StartsWith("UniConfig/", StringComparison.Ordinal))
+                return;
+
+            _handlingUnityUndo = true;
+            try
+            {
+                Undo.RevertAllInCurrentGroup();
+            }
+            finally
+            {
+                _handlingUnityUndo = false;
+            }
+        }
+
+        private void ClearHistorySteps()
+        {
+            if (_undoAnchor != null && !_handlingUnityUndo)
+                Undo.ClearUndo(_undoAnchor);
+        }
+
+        private void OnUnityUndoRedo(in UndoRedoInfo info)
+        {
+            if (_handlingUnityUndo || this == null)
+                return;
+            if (string.IsNullOrEmpty(info.undoName) ||
+                !info.undoName.StartsWith("UniConfig/", StringComparison.Ordinal))
+                return;
+
+            _handlingUnityUndo = true;
+            bool failed = false;
+            try
+            {
+                PrepareHistoryUndoUi();
+                bool applied = info.isRedo
+                    ? _history.TryRedoGroup(info.undoGroup, out string label)
+                    : _history.TryUndoGroup(info.undoGroup, out label);
+                if (!applied)
+                    return;
+                _status = string.IsNullOrEmpty(label)
+                    ? UniConfigLoc.T(info.isRedo ? "status.redo_empty" : "status.undo_empty")
+                    : UniConfigLoc.F(info.isRedo ? "status.redo" : "status.undo", label);
+            }
+            catch (Exception ex)
+            {
+                failed = true;
+                _status = ex.Message;
+                Debug.LogException(ex);
+                EditorUtility.DisplayDialog("UniConfig", ex.Message, UniConfigLoc.T("ok"));
+            }
+            finally
+            {
+                _handlingUnityUndo = false;
+                Repaint();
+            }
+
+            if (failed)
+                _history.Break();
+        }
+
+        private void PrepareHistoryUndoUi()
+        {
+            _suppressCellWrite = 4;
+            CancelHeaderDrag();
+            CancelRowDrag();
+            if (_rangeDragActive)
+            {
+                _rangeDragActive = false;
+                EditorGUIUtility.SetWantsMouseJumping(0);
+            }
+
+            _numericEdit = null;
+            _numericEditFrame = null;
+            _rangeEditKey = null;
+            CancelRename();
+            CancelHeaderEdit();
+            GUIUtility.keyboardControl = 0;
+            GUIUtility.hotControl = 0;
+            EditorGUIUtility.editingTextField = false;
+        }
+
+        private void OnHistoryApplied()
+        {
+            _dirty = true;
+            MarkSearchDirty();
+            Repaint();
+        }
+
+        private void AssignCell(ConfigTable table, int row, string fieldName, string newValue, string control,
+            bool refreshDerived)
+        {
+            if (table?.items == null || row < 0 || row >= table.items.Count || string.IsNullOrEmpty(fieldName))
+                return;
+            ConfigItem item = table.items[row];
+            if (item == null)
+                return;
+
+            string oldValue = item.GetValue(fieldName) ?? string.Empty;
+            newValue ??= string.Empty;
+            if (_suppressCellWrite > 0 ||
+                string.Equals(oldValue, newValue, StringComparison.Ordinal))
+                return;
+
+            item.SetValue(fieldName, newValue);
+            _history.RecordCell(table, row, fieldName, oldValue, newValue, control);
+            if (refreshDerived)
+                OnEnumCellChanged(table, row);
+            else
+                _dirty = true;
+        }
+
+        private void RefreshHistoryRow(ConfigTable table, int row)
+        {
+            if (table == null)
+                return;
+            if (table.items != null)
+            {
+                if (row < 0)
+                {
+                    for (int i = 0; i < table.items.Count; i++)
+                        ConstraintEvaluator.RecalculateRowFormulas(table, i);
+                }
+                else if (row < table.items.Count)
+                {
+                    ConstraintEvaluator.RecalculateRowFormulas(table, row);
+                }
+            }
+
+            table.MarkFkValidationDirty();
+            ConstraintEvaluator.EnsureForeignKeyState(table);
+            if (row >= 0 && CurrentTable() == table)
+            {
+                int pageSize = Mathf.Max(1, GetPageSize(table));
+                SetDataPageIndex(row / pageSize);
+            }
+        }
+
+        private void FocusHistory(string moduleName, string tableName, bool changeTable)
+        {
+            if (string.IsNullOrEmpty(moduleName))
+            {
+                _selectedModule = null;
+                _selectedTable = null;
+                _renameSyncKey = null;
+                PersistUiState();
+                return;
+            }
+
+            string nextTable = changeTable
+                ? (string.IsNullOrEmpty(tableName) ? null : tableName)
+                : _selectedTable;
+            bool same = string.Equals(_selectedModule, moduleName, StringComparison.Ordinal) &&
+                        string.Equals(_selectedTable ?? string.Empty, nextTable ?? string.Empty, StringComparison.Ordinal);
+            _selectedModule = moduleName;
+            _expandedModules.Add(moduleName);
+            if (changeTable)
+                _selectedTable = nextTable;
+
+            if (!same)
+            {
+                CancelHeaderEdit();
+                CancelHeaderDrag();
+                CancelRowDrag();
+                _curveCells.Clear();
+                _gridScroll = Vector2.zero;
+                _dataPageIndex = 0;
+                _headerRemarkField = -1;
+                if (string.IsNullOrEmpty(_selectedTable))
+                {
+                    _renameSyncKey = null;
+                }
+                else
+                {
+                    ConfigTable table = EditorConfigMgr.GetModule(moduleName)?.FindTable(_selectedTable);
+                    if (table != null)
+                    {
+                        ResetColumnSelections(table);
+                        RequestLoadCurrentTable(table);
+                    }
+
+                    _renameSyncKey = moduleName + "/" + _selectedTable;
+                }
+            }
+
+            PersistUiState();
+        }
+
+        private void ClearHistorySelection(string moduleName, string tableName)
+        {
+            if (string.IsNullOrEmpty(tableName))
+            {
+                _expandedModules.Remove(moduleName);
+                if (string.Equals(_selectedModule, moduleName, StringComparison.Ordinal))
+                {
+                    _selectedModule = null;
+                    _selectedTable = null;
+                }
+            }
+            else if (string.Equals(_selectedModule, moduleName, StringComparison.Ordinal) &&
+                     string.Equals(_selectedTable, tableName, StringComparison.Ordinal))
+            {
+                _selectedTable = null;
+            }
+
+            _renameSyncKey = null;
+            PersistUiState();
+        }
+
+        private void RetargetHistoryNames(string fromModule, string toModule, string fromTable, string toTable)
+        {
+            if (!string.IsNullOrEmpty(fromModule) &&
+                !string.Equals(fromModule, toModule, StringComparison.Ordinal) &&
+                _expandedModules.Remove(fromModule))
+                _expandedModules.Add(toModule);
+
+            if (string.Equals(_selectedModule, fromModule, StringComparison.Ordinal))
+                _selectedModule = toModule;
+
+            if (!string.IsNullOrEmpty(fromTable) &&
+                string.Equals(_selectedModule, toModule, StringComparison.Ordinal) &&
+                string.Equals(_selectedTable, fromTable, StringComparison.Ordinal))
+                _selectedTable = toTable;
+
+            _renameSyncKey = null;
+            PersistUiState();
+        }
+
+        private void ShowHistoryColumn(ConfigTable table, string name, bool search, bool visible)
+        {
+            if (table == null || string.IsNullOrEmpty(name))
+                return;
+            if (CurrentTable() == table)
+            {
+                if (search)
+                    _searchColumns.Add(name);
+                if (visible)
+                {
+                    _visibleColumns.Add(name);
+                    SaveVisibleColumns(table);
+                }
+
+                return;
+            }
+
+            if (!visible ||
+                !UniConfigEditorSettings.instance.TryGetVisibleColumns(
+                    table.moduleName, table.tableName, out List<string> columns) ||
+                columns.Contains(name))
+                return;
+
+            columns.Add(name);
+            UniConfigEditorSettings.instance.SetVisibleColumns(table.moduleName, table.tableName, columns);
+        }
+
+        private void HideHistoryColumn(ConfigTable table, string name)
+        {
+            if (table == null || string.IsNullOrEmpty(name))
+                return;
+            if (CurrentTable() == table)
+            {
+                _searchColumns.Remove(name);
+                _visibleColumns.Remove(name);
+                _columnsToDelete.Remove(name);
+                SaveVisibleColumns(table);
+                return;
+            }
+
+            if (!UniConfigEditorSettings.instance.TryGetVisibleColumns(
+                    table.moduleName, table.tableName, out List<string> columns) ||
+                !columns.Remove(name))
+                return;
+
+            UniConfigEditorSettings.instance.SetVisibleColumns(table.moduleName, table.tableName, columns);
+        }
+
+        private void DeleteTrackedColumns(ConfigTable table, List<string> names)
+        {
+            if (table?.fields == null || names == null || names.Count == 0)
+                return;
+
+            var indexes = new List<int>();
+            for (int i = 0; i < names.Count; i++)
+            {
+                int index = table.GetFieldIndex(names[i]);
+                if (index >= 0)
+                    indexes.Add(index);
+            }
+
+            if (indexes.Count == 0)
+                return;
+            indexes.Sort();
+
+            var snaps = new List<ConfigEditHistory.ColumnSnapshot>(indexes.Count);
+            for (int i = 0; i < indexes.Count; i++)
+                snaps.Add(CaptureColumn(table, indexes[i]));
+            _history.RecordColumnsDeleted(table, snaps, UniConfigLoc.T("edit.delete_column"));
+
+            if (_headerEditField >= 0)
+            {
+                int next = ShiftRemovedIndex(_headerEditField, indexes, true);
+                if (next < 0)
+                    CancelHeaderEdit();
+                else
+                    _headerEditField = next;
+            }
+
+            _headerRemarkField = ShiftRemovedIndex(_headerRemarkField, indexes, true);
+            _remarkFieldIndex = ShiftRemovedIndex(_remarkFieldIndex, indexes, false);
+            CancelHeaderDrag();
+
+            for (int i = indexes.Count - 1; i >= 0; i--)
+            {
+                string fieldName = table.fields[indexes[i]].name;
+                RemoveField(table, fieldName);
+                _searchColumns.Remove(fieldName);
+                _visibleColumns.Remove(fieldName);
+                _columnsToDelete.Remove(fieldName);
+            }
+
+            table.MarkFkValidationDirty();
+            ConstraintEvaluator.EnsureForeignKeyState(table);
+            _dirty = true;
+            _status = UniConfigLoc.F("status.cols_deleted", indexes.Count);
+            SaveVisibleColumns(table);
+            MarkSearchDirty();
+            Repaint();
+        }
+
+        private ConfigEditHistory.ColumnSnapshot CaptureColumn(ConfigTable table, int index)
+        {
+            ConfigField field = table.fields[index];
+            var snap = new ConfigEditHistory.ColumnSnapshot
+            {
+                Index = index,
+                Field = field,
+                Width = UniConfigEditorSettings.instance.GetColumnWidth(table.moduleName, table.tableName, field.name),
+                InSearch = _searchColumns.Contains(field.name),
+                Visible = _visibleColumns.Contains(field.name),
+                Constraints = new List<FieldConstraint>(),
+                ConstraintIndexes = new List<int>()
+            };
+            if (table.constraints != null)
+            {
+                for (int i = 0; i < table.constraints.Count; i++)
+                {
+                    FieldConstraint constraint = table.constraints[i];
+                    if (constraint == null ||
+                        !string.Equals(constraint.targetField, field.name, StringComparison.Ordinal))
+                        continue;
+                    snap.Constraints.Add(constraint);
+                    snap.ConstraintIndexes.Add(i);
+                }
+            }
+
+            int count = table.items == null ? 0 : table.items.Count;
+            snap.Values = new string[count];
+            for (int i = 0; i < count; i++)
+                snap.Values[i] = table.items[i]?.GetValue(field.name) ?? string.Empty;
+            return snap;
+        }
+
+        private static int ShiftRemovedIndex(int index, List<int> removedSorted, bool drop)
+        {
+            if (index < 0)
+                return index;
+            int shift = 0;
+            for (int i = 0; i < removedSorted.Count; i++)
+            {
+                int removed = removedSorted[i];
+                if (removed == index)
+                    return drop ? -1 : Math.Max(0, index - shift - 1);
+                if (removed < index)
+                    shift++;
+            }
+
+            return index - shift;
         }
 
         private void TryAction(Action action)

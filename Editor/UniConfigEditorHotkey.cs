@@ -95,11 +95,10 @@ namespace UniConfig.Editor
             if (IsCapturing)
                 return;
 
+            Event current = Event.current;
             UniConfigEditorSettings settings = UniConfigEditorSettings.instance;
             if (settings == null || !settings.editorHotkeyEnabled)
                 return;
-
-            Event current = Event.current;
             if (current == null || current.type != EventType.KeyDown)
                 return;
             if (current.keyCode == KeyCode.None || IsModifierKey(current.keyCode))

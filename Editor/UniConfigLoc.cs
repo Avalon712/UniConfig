@@ -25,7 +25,8 @@ namespace UniConfig.Editor
             ["save"] = new[] { "保存", "Save" },
             ["save_all.tip"] = new[] { "保存全部模块/表", "Save all modules/tables" },
             ["gen_cs"] = new[] { "生成C#", "Gen C#" },
-            ["gen_cs.tip"] = new[] { "生成 Cfg.g.cs", "Generate Cfg.g.cs" },
+            ["gen_cs.tip"] = new[]
+                { "生成 Cfg.g.cs，完成后自动导出配置", "Generate Cfg.g.cs, then export configs" },
             ["export"] = new[] { "导出配置", "Export" },
             ["export.tip"] = new[]
                 { "按各模块导出器写出 configs.bytes（缺 C# 时会先生成）", "Write configs.bytes per exporter (auto Gen C# if needed)" },
@@ -123,6 +124,8 @@ namespace UniConfig.Editor
             ["save_table.tip"] = new[] { "保存当前表", "Save current table" },
             ["add_field"] = new[] { "加字段", "Add Field" },
             ["add_field.tip"] = new[] { "添加字段", "Add field" },
+            ["field.add"] = new[] { "新增字段", "Add Field" },
+            ["field.delete"] = new[] { "删除字段", "Delete Field" },
             ["add_row"] = new[] { "加行", "Add Row" },
             ["add_row.tip"] = new[] { "添加行", "Add row" },
             ["search_cols"] = new[] { "搜索列", "Search Cols" },
@@ -174,6 +177,10 @@ namespace UniConfig.Editor
             ["status.saved_all"] = new[] { "已保存全部模块/表", "All modules/tables saved" },
             ["status.saved_all_skip"] = new[] { "已保存全部模块/表（跳过 {0} 行空数据）", "All saved (skipped {0} empty rows)" },
             ["status.generated"] = new[] { "已生成: {0}", "Generated: {0}" },
+            ["status.generated_then_export"] = new[]
+                { "已生成 {0}，编译完成后自动导出", "Generated {0}. Export continues after compile" },
+            ["status.generated_and_exported"] = new[]
+                { "已生成 {0}，并已导出配置", "Generated {0} and exported configs" },
             ["status.exported"] = new[]
                 { "已导出配置（若刚生成 C# 将在编译后自动继续）", "Exported (auto-continues after compile if C# was generated)" },
             ["status.exporter_updated"] = new[] { "模块导出器已更新: {0}", "Module exporter updated: {0}" },
@@ -192,6 +199,16 @@ namespace UniConfig.Editor
                 new[] { "已保存 {0}/{1}（跳过 {2} 行空数据）", "Saved {0}/{1} (skipped {2} empty rows)" },
             ["status.row_deleted"] = new[] { "已删除第 {0} 行", "Deleted row {0}" },
             ["status.cols_deleted"] = new[] { "已删除 {0} 列", "Deleted {0} column(s)" },
+            ["status.undo"] = new[] { "已撤销：{0}", "Undid: {0}" },
+            ["status.redo"] = new[] { "已重做：{0}", "Redid: {0}" },
+            ["status.undo_empty"] = new[] { "没有可撤销的操作", "Nothing to undo" },
+            ["status.redo_empty"] = new[] { "没有可重做的操作", "Nothing to redo" },
+            ["edit.cell"] = new[] { "编辑单元格", "Edit cell" },
+            ["edit.delete_row"] = new[] { "删除行", "Delete row" },
+            ["edit.delete_column"] = new[] { "删除列", "Delete column" },
+            ["edit.delete_table"] = new[] { "删除表", "Delete table" },
+            ["edit.delete_module"] = new[] { "删除模块", "Delete module" },
+            ["edit.rename"] = new[] { "重命名", "Rename" },
             ["status.searching"] = new[] { "正在搜索 {0}/{1} …", "Searching {0}/{1} …" },
             ["status.search_done"] = new[] { "搜索完成：匹配 {0} / {1} 行", "Search done: {0} / {1} rows matched" },
 
@@ -201,10 +218,10 @@ namespace UniConfig.Editor
             ["select_module_first"] = new[] { "请先选择一个模块", "Select a module first" },
             ["delete_module.title"] = new[] { "删除模块", "Delete Module" },
             ["delete_module.msg"] = new[]
-                { "确认删除模块「{0}」及其所有表？\n此操作不可撤销。", "Delete module \"{0}\" and all its tables?\nThis cannot be undone." },
+                { "确认删除模块「{0}」及其所有表？", "Delete module \"{0}\" and all its tables?" },
             ["delete_table.title"] = new[] { "删除表", "Delete Table" },
             ["delete_table.msg"] = new[]
-                { "确认删除表「{0}/{1}」？\n此操作不可撤销。", "Delete table \"{0}/{1}\"?\nThis cannot be undone." },
+                { "确认删除表「{0}/{1}」？", "Delete table \"{0}/{1}\"?" },
             ["delete_row.title"] = new[] { "删除行", "Delete Row" },
             ["delete_row.need_index"] = new[] { "请先输入要删除的行号（从 1 开始）。", "Enter a row number first (1-based)." },
             ["delete_row.need_int"] = new[] { "行号必须是整数。", "Row number must be an integer." },

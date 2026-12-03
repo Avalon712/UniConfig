@@ -48,6 +48,12 @@
         /// <summary>
         /// 自定义枚举（具体类型见 <see cref="ConfigField.enumTypeFullName"/>）。
         /// </summary>
-        Enum
+        Enum,
+
+        /// <summary>
+        /// 动画曲线。单元格存文本，生成字段为 <c>UnityEngine.AnimationCurve</c>，
+        /// 序列化依赖 MemoryPack.Unity 已注册的格式化器。
+        /// </summary>
+        AnimationCurve
     }
 }

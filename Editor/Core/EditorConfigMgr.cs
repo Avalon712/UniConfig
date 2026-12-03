@@ -32,6 +32,7 @@ namespace UniConfig.Editor
 
         static EditorConfigMgr()
         {
+            EnsureMemoryPackUnityFormatters();
             TypeCache.TypeCollection collection = TypeCache.GetTypesDerivedFrom<IConfigExporter>();
             foreach (Type type in collection)
                 if (type != null && !type.IsAbstract)
@@ -131,6 +132,7 @@ namespace UniConfig.Editor
             UniConfigEditorSettings.instance.RemoveRowDeleteForModule(moduleName);
             UniConfigEditorSettings.instance.RemovePinHeaderForModule(moduleName);
             UniConfigEditorSettings.instance.RemovePageSizeForModule(moduleName);
+            UniConfigEditorSettings.instance.RemoveColumnWidthsForModule(moduleName);
             ExternalConfigEditor.NotifyEditorDataChanged();
         }
 
@@ -181,6 +183,73 @@ namespace UniConfig.Editor
             UniConfigEditorSettings.instance.RemoveRowDelete(moduleName, tableName);
             UniConfigEditorSettings.instance.RemovePinHeader(moduleName, tableName);
             UniConfigEditorSettings.instance.RemovePageSize(moduleName, tableName);
+            UniConfigEditorSettings.instance.RemoveColumnWidths(moduleName, tableName);
+            ExternalConfigEditor.NotifyEditorDataChanged();
+        }
+
+        /// <summary>
+        /// 把刚从列表和磁盘删掉的表按原对象写回去。空行仍留在内存里，和删除前一致。
+        /// </summary>
+        public static void RestoreDeletedTable(string moduleName, ConfigTable table, int index)
+        {
+            EnsureLoaded();
+            if (table == null)
+                throw new ArgumentNullException(nameof(table));
+            ConfigModule module = RequireModule(moduleName);
+            if (module.FindTable(table.tableName) != null)
+                throw new InvalidOperationException($"表已存在: {moduleName}/{table.tableName}");
+
+            module.tables ??= new List<ConfigTable>();
+            if (index < 0 || index > module.tables.Count)
+                index = module.tables.Count;
+            table.moduleName = moduleName;
+            module.tables.Insert(index, table);
+            SaveModule(module);
+            if (table.dataLoaded)
+            {
+                table.items ??= new List<ConfigItem>();
+                ConfigRawStorage.SaveTable(table);
+                table.cachedRowCount = table.items.Count;
+            }
+
+            ExternalConfigEditor.NotifyEditorDataChanged();
+        }
+
+        /// <summary>
+        /// 把刚删掉的模块按原对象登记回来，并重写模块目录。
+        /// </summary>
+        public static void RestoreDeletedModule(ConfigModule module)
+        {
+            EnsureLoaded();
+            if (module == null || string.IsNullOrEmpty(module.moduleName))
+                throw new ArgumentException("模块无效", nameof(module));
+            if (_modules.ContainsKey(module.moduleName))
+                throw new InvalidOperationException($"模块已存在: {module.moduleName}");
+
+            _modules[module.moduleName] = module;
+            SaveModule(module);
+            ExternalConfigEditor.BeginSaveBatch();
+            try
+            {
+                if (module.tables != null)
+                {
+                    for (int i = 0; i < module.tables.Count; i++)
+                    {
+                        ConfigTable table = module.tables[i];
+                        if (table == null || !table.dataLoaded)
+                            continue;
+                        table.moduleName = module.moduleName;
+                        table.items ??= new List<ConfigItem>();
+                        ConfigRawStorage.SaveTable(table);
+                        table.cachedRowCount = table.items.Count;
+                    }
+                }
+            }
+            finally
+            {
+                ExternalConfigEditor.EndSaveBatch();
+            }
+
             ExternalConfigEditor.NotifyEditorDataChanged();
         }
 
@@ -210,6 +279,7 @@ namespace UniConfig.Editor
             UniConfigEditorSettings.instance.RenameRowDeleteTable(moduleName, oldName, newName);
             UniConfigEditorSettings.instance.RenamePinHeaderTable(moduleName, oldName, newName);
             UniConfigEditorSettings.instance.RenamePageSizeTable(moduleName, oldName, newName);
+            UniConfigEditorSettings.instance.RenameColumnWidthsTable(moduleName, oldName, newName);
             if (!table.dataLoaded)
                 ExternalConfigEditor.NotifyEditorDataChanged();
         }
@@ -244,6 +314,7 @@ namespace UniConfig.Editor
             UniConfigEditorSettings.instance.RenameRowDeleteModule(oldName, newName);
             UniConfigEditorSettings.instance.RenamePinHeaderModule(oldName, newName);
             UniConfigEditorSettings.instance.RenamePageSizeModule(oldName, newName);
+            UniConfigEditorSettings.instance.RenameColumnWidthsModule(oldName, newName);
             SaveModule(module);
             ExternalConfigEditor.BeginSaveBatch();
             try
@@ -529,6 +600,9 @@ namespace UniConfig.Editor
             }
         }
 
+        /// <summary>刚生成的 C# 还要等编译，导出被推迟到域重载之后。</summary>
+        public static bool ExportWaitsForCompile => SessionState.GetBool(PendingExportSessionKey, false);
+
         public static string GenerateCsharp()
         {
             EnsureLoaded();
@@ -537,9 +611,33 @@ namespace UniConfig.Editor
                 new List<ConfigModule>(_modules.Values),
                 settings.rootNamespace,
                 settings.csharpExportDirectory);
-            string path = generator.Generate();
+            (string path, bool changed) = generator.Generate();
             SaveAll();
+            QueueExportAfterCsharp(changed);
             return path;
+        }
+
+        /// <summary>
+        /// 生成结束后接着导出。脚本有变化或类型还没编译进来时，等域重载后再导出，避免用旧类型写配置。
+        /// </summary>
+        private static void QueueExportAfterCsharp(bool csharpChanged)
+        {
+            bool missingType = AnyTableMissingCsharpType();
+            bool wait = csharpChanged ||
+                        missingType ||
+                        EditorApplication.isCompiling ||
+                        SessionState.GetBool(PendingExportSessionKey, false);
+            if (wait)
+            {
+                SessionState.SetBool(PendingExportSessionKey, true);
+                if (csharpChanged || missingType)
+                    AssetDatabase.Refresh();
+                Debug.Log("[UniConfig] 已生成 C#，等待 Unity 编译完成后自动继续导出…");
+                return;
+            }
+
+            ExportConfigsInternal();
+            Debug.Log("[UniConfig] C# 无变化，已直接导出配置。");
         }
 
         [InitializeOnLoadMethod]
@@ -573,7 +671,7 @@ namespace UniConfig.Editor
         }
 
         /// <summary>
-        /// 导出全部配置到各模块所选导出器对应的单文件。若存在未生成 C# 的表，先生成并等待编译后再导出。
+        /// 导出全部配置到各模块所选导出器对应的单文件。若存在未生成 C# 的表，先生成，编译完成后再导出。
         /// </summary>
         public static void ExportConfigs()
         {
@@ -583,8 +681,6 @@ namespace UniConfig.Editor
             if (AnyTableMissingCsharpType())
             {
                 GenerateCsharp();
-                SessionState.SetBool(PendingExportSessionKey, true);
-                Debug.Log("[UniConfig] 已生成 C#，等待 Unity 编译完成后自动继续导出…");
                 return;
             }
 
@@ -768,6 +864,7 @@ namespace UniConfig.Editor
         /// </summary>
         private static ExportTableData PackExport(ConfigTable table, Type type, List<object> objects)
         {
+            EnsureMemoryPackUnityFormatters();
             if (UniConfigEditorSettings.instance.UseArraySerialize)
             {
                 Array array = Array.CreateInstance(type, objects.Count);
@@ -984,6 +1081,95 @@ namespace UniConfig.Editor
             return ctor;
         }
 
+        private static bool _unityFormattersReady;
+        private static bool _unityFormattersWarned;
+
+        /// <summary>
+        /// 编辑器导出不会跑 RuntimeInitializeOnLoad，曲线格式化器要在序列化前主动注册。
+        /// </summary>
+        private static void EnsureMemoryPackUnityFormatters()
+        {
+            if (_unityFormattersReady)
+                return;
+
+            // 官方源码命名空间是 MemoryPack，不是程序集名 MemoryPack.Unity。
+            // https://github.com/Cysharp/MemoryPack/blob/1.21.4/src/MemoryPack.Unity/Assets/MemoryPack.Unity/Runtime/ProviderInitializer.cs
+            const string typeName = "MemoryPack.MemoryPackUnityFormatterProviderInitializer";
+            Type type = Type.GetType(typeName + ", MemoryPack.Unity") ?? FindType(typeName);
+            if (type == null)
+            {
+                try
+                {
+                    Assembly assembly = Assembly.Load("MemoryPack.Unity");
+                    type = assembly?.GetType(typeName);
+                }
+                catch (Exception)
+                {
+                    type = null;
+                }
+            }
+
+            type ??= FindFormatterInitializer();
+            MethodInfo method = type?.GetMethod(
+                "RegisterInitialFormatters",
+                BindingFlags.Static | BindingFlags.Public);
+            if (method == null)
+            {
+                WarnUnityFormattersOnce("未找到 MemoryPack.Unity 的格式化器注册方法，AnimationCurve 导出会失败。");
+                return;
+            }
+
+            try
+            {
+                method.Invoke(null, null);
+                _unityFormattersReady = true;
+            }
+            catch (Exception ex)
+            {
+                WarnUnityFormattersOnce("注册 MemoryPack.Unity 格式化器失败: " + ex.Message);
+            }
+        }
+
+        private static Type FindFormatterInitializer()
+        {
+            const string typeName = "MemoryPackUnityFormatterProviderInitializer";
+            Assembly[] assemblies = AppDomain.CurrentDomain.GetAssemblies();
+            for (int i = 0; i < assemblies.Length; i++)
+            {
+                Type[] types;
+                try
+                {
+                    types = assemblies[i].GetTypes();
+                }
+                catch (ReflectionTypeLoadException ex)
+                {
+                    types = ex.Types;
+                }
+                catch (Exception)
+                {
+                    continue;
+                }
+
+                if (types == null)
+                    continue;
+                for (int t = 0; t < types.Length; t++)
+                {
+                    if (types[t] != null && types[t].Name == typeName)
+                        return types[t];
+                }
+            }
+
+            return null;
+        }
+
+        private static void WarnUnityFormattersOnce(string message)
+        {
+            if (_unityFormattersWarned)
+                return;
+            _unityFormattersWarned = true;
+            Debug.LogWarning("[UniConfig] " + message);
+        }
+
         private static Type GetClrType(ConfigField field)
         {
             if (field == null) throw new ArgumentNullException(nameof(field));
@@ -1032,6 +1218,7 @@ namespace UniConfig.Editor
                 SupportableFieldType.Vector3Int => typeof(UnityEngine.Vector3Int),
                 SupportableFieldType.Color => typeof(UnityEngine.Color),
                 SupportableFieldType.Color32 => typeof(UnityEngine.Color32),
+                SupportableFieldType.AnimationCurve => typeof(AnimationCurve),
                 _ => throw new ArgumentOutOfRangeException(nameof(fieldType), fieldType, null)
             };
         }
