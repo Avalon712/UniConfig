@@ -11,7 +11,7 @@ namespace UniConfig.Extensions
         public readonly float max;
 
         public float length => max - min;
-        
+
         public Range(float min, float max)
         {
             this.min = Mathf.Min(min, max);
@@ -30,8 +30,14 @@ namespace UniConfig.Extensions
 
         public bool TryIntersect(in Range other, out Range result)
         {
-            result = new Range(Mathf.Max(min, other.min), Mathf.Min(min, other.max));
-            return IsIntersected(other);
+            if (!IsIntersected(other))
+            {
+                result = default;
+                return false;
+            }
+
+            result = new Range(Mathf.Max(min, other.min), Mathf.Min(max, other.max));
+            return true;
         }
 
         public Range Union(in Range other)
@@ -41,7 +47,7 @@ namespace UniConfig.Extensions
 
         public bool IsIntersected(in Range other)
         {
-            return Include(other.min) || Include(other.max);
+            return min <= other.max && other.min <= max;
         }
 
         /// <summary>
@@ -50,12 +56,12 @@ namespace UniConfig.Extensions
         /// <returns></returns>
         public float GetValue()
         {
-            return UnityEngine.Random.Range(min, max + 0.0000001f);
+            return UnityEngine.Random.Range(min, max);
         }
-        
+
         public bool Equals(Range other)
         {
-            return Mathf.Approximately(min, other.min) && Mathf.Approximately(max, other.max);
+            return min.Equals(other.min) && max.Equals(other.max);
         }
 
         public override bool Equals(object obj)
