@@ -1089,6 +1089,7 @@ namespace UniConfig.Editor
         /// </summary>
         private static void EnsureMemoryPackUnityFormatters()
         {
+            UniConfig.Extensions.RangeMemoryPack.RegisterFormatters();
             if (_unityFormattersReady)
                 return;
 

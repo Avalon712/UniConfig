@@ -1,11 +1,9 @@
 ﻿using System;
-using MemoryPack;
 using UnityEngine;
 
 namespace UniConfig.Extensions
 {
-    [MemoryPackable]
-    public readonly partial struct Range : IEquatable<Range>
+    public readonly struct Range : IEquatable<Range>
     {
         public readonly float min;
         public readonly float max;
