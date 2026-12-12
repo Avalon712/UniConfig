@@ -10,10 +10,12 @@ namespace UniConfig.Extensions
         public readonly float min;
         public readonly float max;
 
+        public float length => max - min;
+        
         public Range(float min, float max)
         {
-            this.min = min;
-            this.max = max;
+            this.min = Mathf.Min(min, max);
+            this.max = Mathf.Max(min, max);
         }
 
         public bool Include(float value)
@@ -40,6 +42,15 @@ namespace UniConfig.Extensions
         public bool IsIntersected(in Range other)
         {
             return Include(other.min) || Include(other.max);
+        }
+
+        /// <summary>
+        /// 获取区间范围内的一个随机值
+        /// </summary>
+        /// <returns></returns>
+        public float GetValue()
+        {
+            return UnityEngine.Random.Range(min, max + 0.0000001f);
         }
         
         public bool Equals(Range other)
