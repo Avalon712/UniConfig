@@ -21,7 +21,8 @@ namespace UniConfig.Editor
             "Vector2", "Vector3", "Vector4", "Quaternion", "Vector2Int", "Vector3Int",
             "Color", "Color32",
             "enum",
-            "AnimationCurve"
+            "AnimationCurve",
+            "Range"
         };
 
         public static readonly object[] DEFAULT_VALUES =
@@ -35,10 +36,11 @@ namespace UniConfig.Editor
             Vector2.zero, Vector3.zero, Vector4.zero, Quaternion.identity, Vector2Int.zero, Vector3Int.zero,
             Color.clear, new Color32(0, 0, 0, 0),
             null,
-            null
+            null,
+            new UniConfig.Extensions.Range(0f, 0f)
         };
 
-        /// <summary>Enum 之前的类型数量。Enum 与 AnimationCurve 单独接入菜单。</summary>
+        /// <summary>Enum 之前的类型数量。Enum、AnimationCurve 与扩展类型单独接入菜单。</summary>
         public static int BuiltinTypeCount => (int)SupportableFieldType.Enum;
 
         /// <summary>
@@ -62,6 +64,8 @@ namespace UniConfig.Editor
         /// </summary>
         public static string GetCsharpTypeName(SupportableFieldType fieldType)
         {
+            if (fieldType == SupportableFieldType.Range)
+                return "UniConfig.Extensions.Range";
             return GetDisplayName(fieldType);
         }
 
@@ -70,7 +74,7 @@ namespace UniConfig.Editor
             if (field == null) return string.Empty;
             if (field.type == SupportableFieldType.Enum)
                 return EnumTypeUtil.GetCsharpTypeName(field.enumTypeFullName);
-            return GetDisplayName(field.type);
+            return GetCsharpTypeName(field.type);
         }
 
         /// <summary>
@@ -100,6 +104,8 @@ namespace UniConfig.Editor
         {
             if (field != null && field.type == SupportableFieldType.Enum)
                 return EnumTypeUtil.GetDefaultMemberName(field.enumTypeFullName);
+            if (field != null && field.type == SupportableFieldType.Range)
+                return FormatRangeCell(0f, 0f);
             return string.Empty;
         }
 
@@ -130,7 +136,7 @@ namespace UniConfig.Editor
         }
 
         /// <summary>
-        /// 分级菜单选择字段类型（基础 / 数组 / Unity / 枚举）。
+        /// 分级菜单选择字段类型（基础 / 数组 / Unity / 枚举 / 扩展类型）。
         /// </summary>
         public static void ShowTypeDropdownMenu(Rect activatorRect, ConfigField field, Action onSelected)
         {
@@ -198,7 +204,22 @@ namespace UniConfig.Editor
                 onSelected?.Invoke();
             });
 
+            AddExtensionTypeMenuItem(menu, field, SupportableFieldType.Range, onSelected);
+
             menu.DropDown(activatorRect);
+        }
+
+        private static void AddExtensionTypeMenuItem(GenericMenu menu, ConfigField field, SupportableFieldType type,
+            Action onSelected)
+        {
+            string path = UniConfigLoc.T("type_cat.extension") + "/" + GetDisplayName(type);
+            bool selected = field.type == type;
+            menu.AddItem(new GUIContent(path), selected, () =>
+            {
+                field.type = type;
+                field.enumTypeFullName = string.Empty;
+                onSelected?.Invoke();
+            });
         }
 
         private static string GetBuiltinTypeMenuPath(SupportableFieldType type)
@@ -228,11 +249,12 @@ namespace UniConfig.Editor
                                 !string.IsNullOrEmpty(currentField.enumTypeFullName) &&
                                 IndexOfEnum(enums, currentField.enumTypeFullName) < 0;
 
-            int head = BuiltinTypeCount + 1;
+            int head = BuiltinTypeCount + 2;
             var options = new string[head + enums.Count + (appendOrphan ? 1 : 0)];
             for (int i = 0; i < BuiltinTypeCount; i++)
                 options[i] = DISPLAY_NAMES[i];
             options[BuiltinTypeCount] = GetDisplayName(SupportableFieldType.AnimationCurve);
+            options[BuiltinTypeCount + 1] = GetDisplayName(SupportableFieldType.Range);
             for (int i = 0; i < enums.Count; i++)
                 options[head + i] = EnumTypeUtil.GetDisplayLabel(enums[i]);
             if (appendOrphan)
@@ -245,13 +267,15 @@ namespace UniConfig.Editor
             if (field == null) return 0;
             if (field.type == SupportableFieldType.AnimationCurve)
                 return BuiltinTypeCount;
+            if (field.type == SupportableFieldType.Range)
+                return BuiltinTypeCount + 1;
             if (field.type != SupportableFieldType.Enum)
                 return Mathf.Clamp((int)field.type, 0, BuiltinTypeCount - 1);
 
             IReadOnlyList<string> enums = GetRegisteredEnumTypeFullNames();
             int idx = IndexOfEnum(enums, field.enumTypeFullName);
             if (idx >= 0)
-                return BuiltinTypeCount + 1 + idx;
+                return BuiltinTypeCount + 2 + idx;
 
             // 孤儿枚举在 options 末尾
             options ??= GetTypePopupOptions(field);
@@ -276,7 +300,14 @@ namespace UniConfig.Editor
                 return;
             }
 
-            int enumIndex = popupIndex - BuiltinTypeCount - 1;
+            if (popupIndex == BuiltinTypeCount + 1)
+            {
+                field.type = SupportableFieldType.Range;
+                field.enumTypeFullName = string.Empty;
+                return;
+            }
+
+            int enumIndex = popupIndex - BuiltinTypeCount - 2;
             if (enumIndex >= 0 && enumIndex < enums.Count)
             {
                 field.type = SupportableFieldType.Enum;
@@ -427,6 +458,8 @@ namespace UniConfig.Editor
                         return ParseColor32(value);
                     case SupportableFieldType.AnimationCurve:
                         return ParseAnimationCurve(value);
+                    case SupportableFieldType.Range:
+                        return ParseRange(value);
 
                     default:
                         throw new ArgumentOutOfRangeException(nameof(fieldType), fieldType, null);
@@ -757,6 +790,103 @@ namespace UniConfig.Editor
                 Enum.IsDefined(typeof(WrapMode), raw))
                 return (WrapMode)raw;
             throw new FormatException($"无效的 WrapMode: {text}");
+        }
+
+        /// <summary>
+        /// 单元格文本 <c>[min~max]</c>。空白按 0~0 显示。
+        /// </summary>
+        internal static void SplitRangeCell(string raw, out string minText, out string maxText)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                minText = "0";
+                maxText = "0";
+                return;
+            }
+
+            if (TrySplitRangeParts(raw, out minText, out maxText))
+                return;
+
+            minText = raw.Trim();
+            maxText = string.Empty;
+        }
+
+        internal static string FormatRangeCell(float min, float max)
+        {
+            return "[" + FormatRangeNumber(min) + "~" + FormatRangeNumber(max) + "]";
+        }
+
+        internal static bool TryParseRangeNumber(string text, bool relax, out float value)
+        {
+            value = 0f;
+            if (string.IsNullOrWhiteSpace(text))
+                return relax;
+
+            string token = text.Trim();
+            if (TryParseFiniteFloat(token, out value))
+                return true;
+            if (!relax)
+                return false;
+
+            while (token.Length > 0 && IsDanglingNumberSuffix(token[token.Length - 1]))
+            {
+                token = token.Substring(0, token.Length - 1).TrimEnd();
+                if (token.Length == 0)
+                    return true;
+                if (TryParseFiniteFloat(token, out value))
+                    return true;
+            }
+
+            return false;
+        }
+
+        private static UniConfig.Extensions.Range ParseRange(string value)
+        {
+            if (!TrySplitRangeParts(value, out string minText, out string maxText) ||
+                !TryParseFiniteFloat(minText, out float min) ||
+                !TryParseFiniteFloat(maxText, out float max))
+                throw new FormatException("需要 [min~max]");
+
+            return new UniConfig.Extensions.Range(min, max);
+        }
+
+        private static bool TrySplitRangeParts(string raw, out string minText, out string maxText)
+        {
+            minText = null;
+            maxText = null;
+            if (string.IsNullOrWhiteSpace(raw))
+                return false;
+
+            string text = raw.Trim();
+            if (text.Length >= 2 && text[0] == '[' && text[text.Length - 1] == ']')
+                text = text.Substring(1, text.Length - 2).Trim();
+
+            int sep = text.IndexOf('~');
+            if (sep < 0)
+                return false;
+
+            minText = text.Substring(0, sep).Trim();
+            maxText = text.Substring(sep + 1).Trim();
+            return true;
+        }
+
+        private static string FormatRangeNumber(float value)
+        {
+            return value.ToString("0.######", CultureInfo.InvariantCulture);
+        }
+
+        private static bool TryParseFiniteFloat(string text, out float value)
+        {
+            if (float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value) &&
+                !float.IsNaN(value) && !float.IsInfinity(value))
+                return true;
+            value = 0f;
+            return false;
+        }
+
+        private static bool IsDanglingNumberSuffix(char c)
+        {
+            return c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-';
         }
     }
 }

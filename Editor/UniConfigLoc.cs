@@ -87,6 +87,7 @@ namespace UniConfig.Editor
             ["type_cat.array2d"] = new[] { "二维数组", "Array 2D" },
             ["type_cat.unity"] = new[] { "Unity", "Unity" },
             ["type_cat.enum"] = new[] { "枚举", "Enum" },
+            ["type_cat.extension"] = new[] { "扩展类型", "Extension" },
 
             // 模块工具栏
             ["new_module"] = new[] { "新建", "New" },

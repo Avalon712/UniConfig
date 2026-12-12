@@ -54,6 +54,11 @@
         /// 动画曲线。单元格存文本，生成字段为 <c>UnityEngine.AnimationCurve</c>，
         /// 序列化依赖 MemoryPack.Unity 已注册的格式化器。
         /// </summary>
-        AnimationCurve
+        AnimationCurve,
+
+        /// <summary>
+        /// <c>UniConfig.Extensions.Range</c>。单元格显示为 <c>[min~max]</c>。
+        /// </summary>
+        Range
     }
 }

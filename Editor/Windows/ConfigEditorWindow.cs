@@ -88,6 +88,7 @@ namespace UniConfig.Editor
         private readonly HashSet<string> _visibleColumns = new(StringComparer.Ordinal);
 
         private GUIStyle _cellStyle;
+        private GUIStyle _rangePartStyle;
         private int _dataPageIndex;
         private string _dataSearch = string.Empty;
         private bool _dirty;
@@ -137,6 +138,12 @@ namespace UniConfig.Editor
         private ConfigField _rangeEditField;
         private double _rangeEditMin;
         private double _rangeEditMax;
+        private string _extRangeKey;
+        private string _extRangeText;
+        private ConfigTable _extRangeTable;
+        private int _extRangeRow = -1;
+        private ConfigField _extRangeField;
+        private bool _extRangeMax;
         private NumericEdit _numericEdit;
         private NumericEdit _numericEditFrame;
 
@@ -395,6 +402,7 @@ namespace UniConfig.Editor
 
             EndNumericEditFrame();
             FinishColumnResizeIfReleased(Event.current);
+            FlushExtensionRangeEditIfUnfocused();
             _history.SealIfUnfocused(GUI.GetNameOfFocusedControl());
             }
             finally
@@ -1950,6 +1958,10 @@ namespace UniConfig.Editor
                             if (DrawRangeCell(fieldRect, table, row, field, item, rangeMin, rangeMax))
                                 _dirty = true;
                         }
+                        else if (field.type == SupportableFieldType.Range)
+                        {
+                            DrawExtensionRangeCell(fieldRect, table, row, field, item);
+                        }
                         else if (DrawPaletteOrCurveCell(fieldRect, table, row, field, item))
                         {
                         }
@@ -2020,6 +2032,9 @@ namespace UniConfig.Editor
                 if (field.name == MiscTableSchema.NameField)
                     return ColWidth * MiscNameColWidthScale;
             }
+
+            if (field != null && field.type == SupportableFieldType.Range)
+                return 168f;
 
             return ColWidth;
         }
@@ -4171,7 +4186,12 @@ namespace UniConfig.Editor
 
         private void EnsureStyles()
         {
-            if (_stylesReady) return;
+            if (_stylesReady)
+            {
+                if (_rangePartStyle == null && _cellStyle != null)
+                    _rangePartStyle = CreateRangePartStyle(_cellStyle);
+                return;
+            }
 
             _cellStyle = new GUIStyle(EditorStyles.textField)
             {
@@ -4180,6 +4200,7 @@ namespace UniConfig.Editor
                 fontSize = 11,
                 alignment = TextAnchor.MiddleLeft
             };
+            _rangePartStyle = CreateRangePartStyle(_cellStyle);
 
             _headerStyle = new GUIStyle(EditorStyles.miniBoldLabel)
             {
@@ -4228,6 +4249,15 @@ namespace UniConfig.Editor
             };
 
             _stylesReady = true;
+        }
+
+        private static GUIStyle CreateRangePartStyle(GUIStyle basis)
+        {
+            return new GUIStyle(basis)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                padding = new RectOffset(2, 2, 1, 1)
+            };
         }
 
         private static GUIStyle TightColumnMoveStyle(GUIStyle source)
@@ -4280,6 +4310,8 @@ namespace UniConfig.Editor
 
         private void SelectTable(string moduleName, string tableName)
         {
+            CommitExtensionRangeEdit();
+            ClearExtensionRangeEdit();
             _selectedModule = moduleName;
             _selectedTable = tableName;
             _expandedModules.Add(moduleName);
@@ -4303,6 +4335,109 @@ namespace UniConfig.Editor
             foreach (ConfigField field in table.fields)
                 if (!item.fieldData.ContainsKey(field.name))
                     item.SetValue(field.name, FieldUtils.GetDefaultCellString(field));
+        }
+
+        /// <summary>
+        /// 扩展类型 Range：<c>min ~ max</c>，两侧是独立输入框。
+        /// </summary>
+        private void DrawExtensionRangeCell(Rect rect, ConfigTable table, int row, ConfigField field, ConfigItem item)
+        {
+            const float tildeWidth = 16f;
+            float half = Mathf.Max(0f, (rect.width - tildeWidth) * 0.5f);
+            Rect minRect = new(rect.x, rect.y, half, rect.height);
+            Rect tilde = new(minRect.xMax, rect.y, tildeWidth, rect.height);
+            Rect maxRect = new(tilde.xMax, rect.y, half, rect.height);
+
+            string stored = item.GetValue(field.name) ?? string.Empty;
+            FieldUtils.SplitRangeCell(stored, out string storedMin, out string storedMax);
+            string minName = CellControlName(row, field.name) + "#min";
+            string maxName = CellControlName(row, field.name) + "#max";
+            bool editingMin = _extRangeKey == minName && ReferenceEquals(_extRangeTable, table);
+            bool editingMax = _extRangeKey == maxName && ReferenceEquals(_extRangeTable, table);
+
+            GUIStyle partStyle = _rangePartStyle ?? _cellStyle ?? EditorStyles.textField;
+            GUI.SetNextControlName(minName);
+            EditorGUI.BeginChangeCheck();
+            string minTyped = EditorGUI.TextField(minRect, (editingMin ? _extRangeText : storedMin) ?? string.Empty, partStyle);
+            bool minChanged = EditorGUI.EndChangeCheck();
+            GUI.Label(tilde, "~", _headerStyle);
+            GUI.SetNextControlName(maxName);
+            EditorGUI.BeginChangeCheck();
+            string maxTyped = EditorGUI.TextField(maxRect, (editingMax ? _extRangeText : storedMax) ?? string.Empty, partStyle);
+            bool maxChanged = EditorGUI.EndChangeCheck();
+
+            string focused = GUI.GetNameOfFocusedControl() ?? string.Empty;
+            if (minChanged && string.Equals(focused, minName, StringComparison.Ordinal))
+            {
+                RememberExtensionRangeEdit(minName, table, row, field, false, minTyped);
+                TryWriteExtensionRange(minTyped, storedMax, false);
+            }
+            else if (maxChanged && string.Equals(focused, maxName, StringComparison.Ordinal))
+            {
+                RememberExtensionRangeEdit(maxName, table, row, field, true, maxTyped);
+                TryWriteExtensionRange(storedMin, maxTyped, false);
+            }
+        }
+
+        private void RememberExtensionRangeEdit(string control, ConfigTable table, int row, ConfigField field,
+            bool maxSide, string text)
+        {
+            _extRangeKey = control;
+            _extRangeTable = table;
+            _extRangeRow = row;
+            _extRangeField = field;
+            _extRangeMax = maxSide;
+            _extRangeText = text ?? string.Empty;
+        }
+
+        private void TryWriteExtensionRange(string minText, string maxText, bool relax)
+        {
+            if (_extRangeTable == null || _extRangeField == null)
+                return;
+            if (!FieldUtils.TryParseRangeNumber(minText, relax, out float min) ||
+                !FieldUtils.TryParseRangeNumber(maxText, relax, out float max))
+                return;
+
+            AssignCell(_extRangeTable, _extRangeRow, _extRangeField.name, FieldUtils.FormatRangeCell(min, max),
+                _extRangeKey, !_extRangeTable.misc);
+        }
+
+        private void FlushExtensionRangeEditIfUnfocused()
+        {
+            if (string.IsNullOrEmpty(_extRangeKey))
+                return;
+            string focused = GUI.GetNameOfFocusedControl() ?? string.Empty;
+            if (string.Equals(focused, _extRangeKey, StringComparison.Ordinal))
+                return;
+            CommitExtensionRangeEdit();
+            ClearExtensionRangeEdit();
+        }
+
+        private void CommitExtensionRangeEdit()
+        {
+            if (string.IsNullOrEmpty(_extRangeKey) || _extRangeTable == null || _extRangeField == null)
+                return;
+            if (_extRangeTable.items == null || _extRangeRow < 0 || _extRangeRow >= _extRangeTable.items.Count)
+                return;
+
+            ConfigItem item = _extRangeTable.items[_extRangeRow];
+            if (item == null)
+                return;
+
+            FieldUtils.SplitRangeCell(item.GetValue(_extRangeField.name), out string storedMin, out string storedMax);
+            string minText = _extRangeMax ? storedMin : _extRangeText;
+            string maxText = _extRangeMax ? _extRangeText : storedMax;
+            TryWriteExtensionRange(minText, maxText, true);
+        }
+
+        private void ClearExtensionRangeEdit()
+        {
+            _extRangeKey = null;
+            _extRangeText = null;
+            _extRangeTable = null;
+            _extRangeRow = -1;
+            _extRangeField = null;
+            _extRangeMax = false;
         }
 
         /// <summary>
@@ -4439,6 +4574,12 @@ namespace UniConfig.Editor
             if (valueField.IsEnum)
             {
                 DrawEnumCell(fieldRect, table, row, valueField, item);
+                return true;
+            }
+
+            if (valueField.type == SupportableFieldType.Range)
+            {
+                DrawExtensionRangeCell(fieldRect, table, row, valueField, item);
                 return true;
             }
 
@@ -4761,6 +4902,7 @@ namespace UniConfig.Editor
             _numericEdit = null;
             _numericEditFrame = null;
             _rangeEditKey = null;
+            ClearExtensionRangeEdit();
             CancelRename();
             CancelHeaderEdit();
             GUIUtility.keyboardControl = 0;
