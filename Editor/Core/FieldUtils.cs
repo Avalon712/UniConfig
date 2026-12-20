@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Text;
 using UnityEditor;
 using UnityEngine;
 
@@ -22,7 +23,8 @@ namespace UniConfig.Editor
             "Color", "Color32",
             "enum",
             "AnimationCurve",
-            "Range"
+            "Range",
+            "string[]"
         };
 
         public static readonly object[] DEFAULT_VALUES =
@@ -37,7 +39,8 @@ namespace UniConfig.Editor
             Color.clear, new Color32(0, 0, 0, 0),
             null,
             null,
-            new UniConfig.Extensions.Range(0f, 0f)
+            new UniConfig.Extensions.Range(0f, 0f),
+            Array.Empty<string>()
         };
 
         /// <summary>Enum 之前的类型数量。Enum、AnimationCurve 与扩展类型单独接入菜单。</summary>
@@ -196,6 +199,17 @@ namespace UniConfig.Editor
                 }
             }
 
+            bool stringArraySelected = field.type == SupportableFieldType.Array1D_String;
+            menu.AddItem(
+                new GUIContent(UniConfigLoc.T("type_cat.array1d") + "/" + GetDisplayName(SupportableFieldType.Array1D_String)),
+                stringArraySelected,
+                () =>
+                {
+                    field.type = SupportableFieldType.Array1D_String;
+                    field.enumTypeFullName = string.Empty;
+                    onSelected?.Invoke();
+                });
+
             bool curveSelected = field.type == SupportableFieldType.AnimationCurve;
             menu.AddItem(new GUIContent(UniConfigLoc.T("type_cat.unity") + "/AnimationCurve"), curveSelected, () =>
             {
@@ -249,12 +263,13 @@ namespace UniConfig.Editor
                                 !string.IsNullOrEmpty(currentField.enumTypeFullName) &&
                                 IndexOfEnum(enums, currentField.enumTypeFullName) < 0;
 
-            int head = BuiltinTypeCount + 2;
+            int head = BuiltinTypeCount + 3;
             var options = new string[head + enums.Count + (appendOrphan ? 1 : 0)];
             for (int i = 0; i < BuiltinTypeCount; i++)
                 options[i] = DISPLAY_NAMES[i];
             options[BuiltinTypeCount] = GetDisplayName(SupportableFieldType.AnimationCurve);
             options[BuiltinTypeCount + 1] = GetDisplayName(SupportableFieldType.Range);
+            options[BuiltinTypeCount + 2] = GetDisplayName(SupportableFieldType.Array1D_String);
             for (int i = 0; i < enums.Count; i++)
                 options[head + i] = EnumTypeUtil.GetDisplayLabel(enums[i]);
             if (appendOrphan)
@@ -269,13 +284,15 @@ namespace UniConfig.Editor
                 return BuiltinTypeCount;
             if (field.type == SupportableFieldType.Range)
                 return BuiltinTypeCount + 1;
+            if (field.type == SupportableFieldType.Array1D_String)
+                return BuiltinTypeCount + 2;
             if (field.type != SupportableFieldType.Enum)
                 return Mathf.Clamp((int)field.type, 0, BuiltinTypeCount - 1);
 
             IReadOnlyList<string> enums = GetRegisteredEnumTypeFullNames();
             int idx = IndexOfEnum(enums, field.enumTypeFullName);
             if (idx >= 0)
-                return BuiltinTypeCount + 2 + idx;
+                return BuiltinTypeCount + 3 + idx;
 
             // 孤儿枚举在 options 末尾
             options ??= GetTypePopupOptions(field);
@@ -307,7 +324,14 @@ namespace UniConfig.Editor
                 return;
             }
 
-            int enumIndex = popupIndex - BuiltinTypeCount - 2;
+            if (popupIndex == BuiltinTypeCount + 2)
+            {
+                field.type = SupportableFieldType.Array1D_String;
+                field.enumTypeFullName = string.Empty;
+                return;
+            }
+
+            int enumIndex = popupIndex - BuiltinTypeCount - 3;
             if (enumIndex >= 0 && enumIndex < enums.Count)
             {
                 field.type = SupportableFieldType.Enum;
@@ -403,6 +427,8 @@ namespace UniConfig.Editor
                         return Parse1D(value, s => float.Parse(s, CultureInfo.InvariantCulture));
                     case SupportableFieldType.Array1D_Double:
                         return Parse1D(value, s => double.Parse(s, CultureInfo.InvariantCulture));
+                    case SupportableFieldType.Array1D_String:
+                        return ParseStringArray(value);
                     case SupportableFieldType.Array2D_Int16:
                         return Parse2D(value, s => short.Parse(s, CultureInfo.InvariantCulture));
                     case SupportableFieldType.Array2D_Int32:
@@ -517,6 +543,96 @@ namespace UniConfig.Editor
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// 按与单元格相同的规则拆开 <c>string[]</c>。空白单元格得到空数组。
+        /// </summary>
+        internal static string[] SplitStringArrayElements(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return Array.Empty<string>();
+            return ParseStringArray(value.Trim());
+        }
+
+        /// <summary>
+        /// 逗号分隔。未加引号的元素会去掉首尾空白；双引号内保留原文，<c>""</c> 表示一个引号。
+        /// 只有一个未加引号的空元素时视为空数组，与其它一维数组一致。
+        /// </summary>
+        private static string[] ParseStringArray(string value)
+        {
+            List<string> items = new();
+            int i = 0;
+            bool afterComma = false;
+            bool sawQuote = false;
+            while (i < value.Length)
+            {
+                while (i < value.Length && char.IsWhiteSpace(value[i]))
+                    i++;
+                if (i >= value.Length)
+                    break;
+
+                if (value[i] == '"')
+                {
+                    sawQuote = true;
+                    i++;
+                    StringBuilder sb = new();
+                    bool closed = false;
+                    while (i < value.Length)
+                    {
+                        if (value[i] != '"')
+                        {
+                            sb.Append(value[i]);
+                            i++;
+                            continue;
+                        }
+
+                        if (i + 1 < value.Length && value[i + 1] == '"')
+                        {
+                            sb.Append('"');
+                            i += 2;
+                            continue;
+                        }
+
+                        i++;
+                        closed = true;
+                        break;
+                    }
+
+                    if (!closed)
+                        throw new FormatException("字符串缺少结束引号");
+
+                    items.Add(sb.ToString());
+                    afterComma = false;
+                    while (i < value.Length && char.IsWhiteSpace(value[i]))
+                        i++;
+                    if (i >= value.Length)
+                        break;
+                    if (value[i] != ',')
+                        throw new FormatException("引号后只能是逗号");
+                    i++;
+                    afterComma = true;
+                    continue;
+                }
+
+                int start = i;
+                while (i < value.Length && value[i] != ',')
+                    i++;
+                items.Add(value.Substring(start, i - start).Trim());
+                afterComma = false;
+                if (i >= value.Length)
+                    break;
+                i++;
+                afterComma = true;
+            }
+
+            if (afterComma)
+                items.Add(string.Empty);
+
+            if (!sawQuote && items.Count == 1 && items[0].Length == 0)
+                return Array.Empty<string>();
+
+            return items.ToArray();
         }
 
         private static T[][] Parse2D<T>(string value, Func<string, T> parse)

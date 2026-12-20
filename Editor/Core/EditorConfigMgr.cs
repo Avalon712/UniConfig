@@ -1221,6 +1221,7 @@ namespace UniConfig.Editor
                 SupportableFieldType.Color32 => typeof(UnityEngine.Color32),
                 SupportableFieldType.AnimationCurve => typeof(AnimationCurve),
                 SupportableFieldType.Range => typeof(UniConfig.Extensions.Range),
+                SupportableFieldType.Array1D_String => typeof(string[]),
                 _ => throw new ArgumentOutOfRangeException(nameof(fieldType), fieldType, null)
             };
         }

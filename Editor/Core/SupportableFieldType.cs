@@ -59,6 +59,11 @@
         /// <summary>
         /// <c>UniConfig.Extensions.Range</c>。单元格显示为 <c>[min~max]</c>。
         /// </summary>
-        Range
+        Range,
+
+        /// <summary>
+        /// 字符串一维数组。单元格用逗号分隔；元素含逗号时用双引号包起来，引号写成两个双引号。
+        /// </summary>
+        Array1D_String
     }
 }

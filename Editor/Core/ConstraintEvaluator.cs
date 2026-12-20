@@ -198,13 +198,16 @@ namespace UniConfig.Editor
                 }
 
                 HashSet<string> allowed = GetForeignKeyAllowedValues(refTable, c.fkModule, c.fkTable, c.fkField);
-                bool elementMode = IsBasicArray1D(FindField(table, c.targetField)?.type ?? SupportableFieldType.String);
+                SupportableFieldType targetType =
+                    FindField(table, c.targetField)?.type ?? SupportableFieldType.String;
+                bool elementMode = IsElementwiseArray1D(targetType);
                 for (int row = 0; row < table.items.Count; row++)
                 {
                     if (!TryGetForeignKeyMiss(
                             table.items[row].GetValue(c.targetField),
                             allowed,
                             elementMode,
+                            targetType,
                             out string reported))
                         continue;
                     errors.Add(UniConfigLoc.F(
@@ -276,7 +279,9 @@ namespace UniConfig.Editor
                 }
 
                 HashSet<string> allowed = GetForeignKeyAllowedValues(refTable, c.fkModule, c.fkTable, c.fkField);
-                bool elementMode = IsBasicArray1D(FindField(table, c.targetField)?.type ?? SupportableFieldType.String);
+                SupportableFieldType targetType =
+                    FindField(table, c.targetField)?.type ?? SupportableFieldType.String;
+                bool elementMode = IsElementwiseArray1D(targetType);
                 bool anyBad = false;
                 for (int row = 0; row < table.items.Count; row++)
                 {
@@ -284,6 +289,7 @@ namespace UniConfig.Editor
                             table.items[row].GetValue(c.targetField),
                             allowed,
                             elementMode,
+                            targetType,
                             out string reported))
                         continue;
                     anyBad = true;
@@ -324,6 +330,14 @@ namespace UniConfig.Editor
         public static bool IsNumericArray1D(SupportableFieldType type)
         {
             return IsBasicArray1D(type) && type != SupportableFieldType.Array1D_Boolean;
+        }
+
+        /// <summary>
+        /// 外键按逗号拆成元素检查的一维数组，含 <c>string[]</c>。
+        /// </summary>
+        public static bool IsElementwiseArray1D(SupportableFieldType type)
+        {
+            return IsBasicArray1D(type) || type == SupportableFieldType.Array1D_String;
         }
 
         private static void RefreshArrayRangeState(ConfigTable table)
@@ -372,6 +386,7 @@ namespace UniConfig.Editor
             string raw,
             HashSet<string> allowed,
             bool elementMode,
+            SupportableFieldType arrayType,
             out string reported)
         {
             reported = null;
@@ -386,7 +401,9 @@ namespace UniConfig.Editor
                 return true;
             }
 
-            string[] elements = SplitArrayElements(raw);
+            string[] elements = arrayType == SupportableFieldType.Array1D_String
+                ? FieldUtils.SplitStringArrayElements(raw)
+                : SplitArrayElements(raw);
             List<string> bad = new();
             for (int i = 0; i < elements.Length; i++)
             {

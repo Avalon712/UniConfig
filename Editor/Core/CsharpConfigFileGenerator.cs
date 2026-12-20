@@ -320,6 +320,8 @@ namespace UniConfig.Editor
                     return $"Cfg.ArrF({field.name})";
                 case SupportableFieldType.Array1D_Double:
                     return $"Cfg.ArrD({field.name})";
+                case SupportableFieldType.Array1D_String:
+                    return $"Cfg.Arr({field.name})";
                 case SupportableFieldType.Array2D_Int16:
                 case SupportableFieldType.Array2D_Int32:
                 case SupportableFieldType.Array2D_Int64:

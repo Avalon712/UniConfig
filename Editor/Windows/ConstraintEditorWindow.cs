@@ -338,7 +338,7 @@ namespace UniConfig.Editor
             RefreshForeignKeyIfEdited(hostTable, c, previousModule, previousTable, previousField);
 
             if (hostTable.TryGetField(c.targetField, out ConfigField targetField) &&
-                ConstraintEvaluator.IsBasicArray1D(targetField.type))
+                ConstraintEvaluator.IsElementwiseArray1D(targetField.type))
                 EditorGUILayout.HelpBox(UniConfigLoc.T("constraint.fk_array_hint"), MessageType.Info);
 
             if (hostTable.IsFkConstraintInvalid(c))
