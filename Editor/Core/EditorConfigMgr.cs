@@ -30,6 +30,14 @@ namespace UniConfig.Editor
 
         private static bool _loaded;
 
+        /// <summary>Agent 或其他外部写入保存后通知已打开的配置窗口刷新。</summary>
+        public static event Action EditorDataChanged;
+
+        public static void NotifyEditorDataChanged()
+        {
+            EditorDataChanged?.Invoke();
+        }
+
         static EditorConfigMgr()
         {
             EnsureMemoryPackUnityFormatters();
@@ -146,6 +154,10 @@ namespace UniConfig.Editor
 
             if (module.FindTable(tableName) != null)
                 throw new InvalidOperationException($"表已存在: {moduleName}/{tableName}");
+            ConfigTable sameName = FindTable(tableName);
+            if (sameName != null)
+                throw new InvalidOperationException(
+                    $"表名必须全局唯一: 「{tableName}」已存在于模块 {sameName.moduleName}");
 
             ConfigTable table = new()
             {
@@ -1224,6 +1236,309 @@ namespace UniConfig.Editor
                 SupportableFieldType.Array1D_String => typeof(string[]),
                 _ => throw new ArgumentOutOfRangeException(nameof(fieldType), fieldType, null)
             };
+        }
+
+        /// <summary>按全局唯一表名查找。找不到返回 null。</summary>
+        public static ConfigTable FindTable(string tableName)
+        {
+            if (string.IsNullOrEmpty(tableName))
+                return null;
+            EnsureLoaded();
+            foreach (ConfigModule module in _modules.Values)
+            {
+                ConfigTable table = module?.FindTable(tableName);
+                if (table != null)
+                    return table;
+            }
+
+            return null;
+        }
+
+        public static ConfigTable RequireTable(string tableName)
+        {
+            if (string.IsNullOrWhiteSpace(tableName))
+                throw new ArgumentException("表名不能为空", nameof(tableName));
+            ConfigTable table = FindTable(tableName.Trim());
+            if (table == null)
+                throw new InvalidOperationException($"表不存在: {tableName}");
+            EnsureTableDataLoaded(table);
+            if (!table.dataLoaded)
+                throw new InvalidOperationException($"表 {table.moduleName}/{table.tableName} 数据未能加载");
+            return table;
+        }
+
+        public static ConfigField AddField(
+            string tableName,
+            string fieldName,
+            string typeName,
+            string enumTypeFullName,
+            string remark)
+        {
+            ConfigTable table = RequireMutableTable(tableName);
+            ValidateIdentifier(fieldName, "字段名");
+            if (table.GetFieldIndex(fieldName) >= 0)
+                throw new InvalidOperationException($"字段已存在: {table.tableName}.{fieldName}");
+
+            ConfigField field = new(fieldName, ParseFieldType(typeName, enumTypeFullName, out string enumName), enumName,
+                remark);
+            table.fields.Add(field);
+            string defaultValue = FieldUtils.GetDefaultCellString(field);
+            if (table.items != null)
+            {
+                foreach (ConfigItem item in table.items)
+                    item?.SetValue(fieldName, defaultValue);
+            }
+
+            SaveTable(table);
+            return field;
+        }
+
+        public static ConfigField UpdateField(
+            string tableName,
+            string fieldName,
+            string newName,
+            string typeName,
+            string enumTypeFullName,
+            string remark,
+            bool updateRemark)
+        {
+            ConfigTable table = RequireMutableTable(tableName);
+            int index = table.GetFieldIndex(fieldName);
+            if (index < 0)
+                throw new InvalidOperationException($"字段不存在: {table.tableName}.{fieldName}");
+            if (UniConfigEditorSettings.instance.IsAutoRowIdField(fieldName))
+                throw new InvalidOperationException("id 列由自动行号管理，不能修改");
+
+            ConfigField field = table.fields[index];
+            if (!string.IsNullOrEmpty(newName) &&
+                !string.Equals(newName, fieldName, StringComparison.Ordinal))
+            {
+                ValidateIdentifier(newName, "字段名");
+                if (table.GetFieldIndex(newName) >= 0)
+                    throw new InvalidOperationException($"字段已存在: {table.tableName}.{newName}");
+                if (table.items != null)
+                {
+                    foreach (ConfigItem item in table.items)
+                    {
+                        if (item == null) continue;
+                        string value = item.GetValue(fieldName);
+                        item.fieldData.Remove(fieldName);
+                        item.SetValue(newName, value);
+                    }
+                }
+
+                ConstraintEvaluator.RetargetFieldName(table, fieldName, newName);
+                UniConfigEditorSettings.instance.RenameColumnWidthField(
+                    table.moduleName, table.tableName, fieldName, newName);
+                field.name = newName;
+            }
+
+            if (!string.IsNullOrEmpty(typeName))
+            {
+                SupportableFieldType nextType = ParseFieldType(typeName, enumTypeFullName, out string enumName);
+                bool typeChanged = field.type != nextType ||
+                                   !string.Equals(field.enumTypeFullName ?? string.Empty, enumName,
+                                       StringComparison.Ordinal);
+                if (typeChanged)
+                {
+                    field.type = nextType;
+                    field.enumTypeFullName = enumName;
+                    string cellDefault = FieldUtils.GetDefaultCellString(field);
+                    if (table.items != null)
+                    {
+                        for (int r = 0; r < table.items.Count; r++)
+                            table.items[r]?.SetValue(field.name, cellDefault);
+                    }
+
+                    ConstraintEvaluator.RemoveConstraintsOnField(table, field.name);
+                    table.MarkFkValidationDirty();
+                }
+            }
+
+            if (updateRemark)
+                field.remark = remark ?? string.Empty;
+
+            SaveTable(table);
+            return field;
+        }
+
+        public static void DeleteField(string tableName, string fieldName)
+        {
+            ConfigTable table = RequireMutableTable(tableName);
+            int index = table.GetFieldIndex(fieldName);
+            if (index < 0)
+                throw new InvalidOperationException($"字段不存在: {table.tableName}.{fieldName}");
+            if (UniConfigEditorSettings.instance.IsAutoRowIdField(fieldName))
+                throw new InvalidOperationException("id 列由自动行号管理，不能删除");
+
+            table.fields.RemoveAt(index);
+            if (table.items != null)
+            {
+                foreach (ConfigItem item in table.items)
+                    item?.fieldData.Remove(fieldName);
+            }
+
+            ConstraintEvaluator.RemoveConstraintsOnField(table, fieldName);
+            UniConfigEditorSettings.instance.RemoveColumnWidth(table.moduleName, table.tableName, fieldName);
+            SaveTable(table);
+        }
+
+        public static int AddRow(string tableName, IReadOnlyDictionary<string, string> values)
+        {
+            ConfigTable table = RequireTable(tableName);
+            if (table.fields == null || table.fields.Count == 0)
+                throw new InvalidOperationException($"表 {table.moduleName}/{table.tableName} 没有字段，不能追加数据");
+            if (values == null)
+                throw new ArgumentNullException(nameof(values));
+
+            ConfigItem item = BuildRow(table, values);
+            table.items ??= new List<ConfigItem>();
+            table.items.Add(item);
+            EnsureAutoRowId(table);
+            ConstraintEvaluator.RecalculateRowFormulas(table, table.items.Count - 1);
+            table.cachedRowCount = table.items.Count;
+            table.MarkFkValidationDirty();
+            SaveTable(table);
+            return table.items.Count;
+        }
+
+        public static void UpdateRow(string tableName, int rowNumber, IReadOnlyDictionary<string, string> values)
+        {
+            if (values == null) throw new ArgumentNullException(nameof(values));
+            if (rowNumber <= 0)
+                throw new ArgumentOutOfRangeException(nameof(rowNumber), "行号从 1 开始");
+
+            ConfigTable table = RequireTable(tableName);
+            if (table.items == null || (uint)(rowNumber - 1) >= (uint)table.items.Count)
+                throw new ArgumentOutOfRangeException(nameof(rowNumber),
+                    $"表 {table.moduleName}/{table.tableName} 没有第 {rowNumber} 行");
+
+            int index = rowNumber - 1;
+            ConfigItem item = table.items[index] ?? new ConfigItem();
+            table.items[index] = item;
+            EnsureKnownFields(table, values);
+            ApplyFieldValues(table, item, values, false);
+            EnsureAutoRowId(table);
+            ConstraintEvaluator.RecalculateRowFormulas(table, index);
+            table.MarkFkValidationDirty();
+            SaveTable(table);
+        }
+
+        public static void DeleteRow(string tableName, int rowNumber)
+        {
+            ConfigTable table = RequireTable(tableName);
+            if (rowNumber <= 0 || table.items == null || rowNumber > table.items.Count)
+                throw new ArgumentOutOfRangeException(nameof(rowNumber),
+                    $"表 {table.moduleName}/{table.tableName} 没有第 {rowNumber} 行");
+
+            table.items.RemoveAt(rowNumber - 1);
+            table.cachedRowCount = table.items.Count;
+            EnsureAutoRowId(table);
+            table.MarkFkValidationDirty();
+            SaveTable(table);
+        }
+
+        private static ConfigTable RequireMutableTable(string tableName)
+        {
+            ConfigTable table = RequireTable(tableName);
+            if (table.misc)
+                throw new InvalidOperationException($"杂项表 {table.tableName} 的列是固定的，不能增删改字段");
+            return table;
+        }
+
+        private static SupportableFieldType ParseFieldType(
+            string typeName,
+            string enumTypeFullName,
+            out string resolvedEnumName)
+        {
+            resolvedEnumName = string.Empty;
+            if (string.IsNullOrWhiteSpace(typeName))
+                throw new ArgumentException("字段类型不能为空", nameof(typeName));
+
+            string token = typeName.Trim();
+            SupportableFieldType type;
+            if (string.Equals(token, "enum", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(token, "Enum", StringComparison.Ordinal))
+            {
+                type = SupportableFieldType.Enum;
+            }
+            else
+            {
+                int displayIndex = Array.IndexOf(FieldUtils.DISPLAY_NAMES, token);
+                if (displayIndex >= 0 && displayIndex != (int)SupportableFieldType.Enum)
+                    type = (SupportableFieldType)displayIndex;
+                else if (!Enum.TryParse(token, false, out type) ||
+                         type == SupportableFieldType.Enum ||
+                         !Enum.IsDefined(typeof(SupportableFieldType), type))
+                    throw new InvalidOperationException($"无法识别字段类型: {typeName}");
+            }
+
+            if (type != SupportableFieldType.Enum)
+                return type;
+
+            if (string.IsNullOrWhiteSpace(enumTypeFullName))
+                throw new InvalidOperationException("枚举字段需要 enumTypeFullName");
+            resolvedEnumName = enumTypeFullName.Trim();
+            EnumTypeUtil.ResolveOrThrow(resolvedEnumName);
+            return SupportableFieldType.Enum;
+        }
+
+        private static ConfigItem BuildRow(ConfigTable table, IReadOnlyDictionary<string, string> values)
+        {
+            EnsureKnownFields(table, values);
+            ConfigItem item = new();
+            ApplyFieldValues(table, item, values, true);
+            return item;
+        }
+
+        private static void EnsureKnownFields(ConfigTable table, IReadOnlyDictionary<string, string> values)
+        {
+            foreach (string key in values.Keys)
+            {
+                if (string.IsNullOrEmpty(key) || table.GetFieldIndex(key) < 0)
+                    throw new InvalidOperationException(
+                        $"表 {table.moduleName}/{table.tableName} 不存在字段 {key}，不能新增字段");
+            }
+        }
+
+        private static void ApplyFieldValues(
+            ConfigTable table,
+            ConfigItem item,
+            IReadOnlyDictionary<string, string> values,
+            bool fillMissing)
+        {
+            for (int i = 0; i < table.fields.Count; i++)
+            {
+                ConfigField field = table.fields[i];
+                if (field == null || string.IsNullOrEmpty(field.name))
+                    continue;
+                if (UniConfigEditorSettings.instance.IsAutoRowIdField(field.name))
+                    continue;
+                if (ConstraintEvaluator.IsFormulaField(table, field.name))
+                    continue;
+
+                bool provided = values.TryGetValue(field.name, out string given);
+                if (!provided && !fillMissing)
+                    continue;
+
+                string raw = provided && given != null
+                    ? given
+                    : fillMissing
+                        ? FieldUtils.GetDefaultCellString(field)
+                        : string.Empty;
+                FieldUtils.ToValue(raw, field);
+                if (ConstraintEvaluator.TryGetRange(table, field, out double min, out double max) &&
+                    (ConstraintEvaluator.TryParseScalar(raw, out double number) ||
+                     string.IsNullOrWhiteSpace(raw)))
+                {
+                    if (string.IsNullOrWhiteSpace(raw))
+                        number = 0d;
+                    double clamped = ConstraintEvaluator.ClampScalar(number, min, max, field.type);
+                    raw = ConstraintEvaluator.FormatScalar(clamped, field.type);
+                }
+
+                item.SetValue(field.name, raw);
+            }
         }
     }
 }

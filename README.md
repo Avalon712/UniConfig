@@ -92,6 +92,9 @@ https://github.com/Avalon712/UniConfig.git
 | StreamingAssets 导出目录 | `StreamingAssetsExporter` 输出目录 | `Assets/StreamingAssets` |
 | 自定义枚举类型              | 完整类型名列表（`List`），会出现在字段类型菜单中    | （空）                      |
 | 自动创建 id 字段           | 每张表自动维护 `id`（int，值=行号，从 1 开始）   | 关                        |
+| 开启 LLM Agent           | 在 `127.0.0.1` 启动本机 HTTP，供 LLM 调用编辑器接口。接口说明见包内 `Editor/Agent/SKILL.md` | 关 |
+| 端口                      | `0` 表示自动从临时端口区间 `49152–65535` 选空闲端口。指定端口被占用时也改用这个区间。监听地址写入与 `Assets` 同级的 `Config/config_mcp_url.json`，格式为 `{"url":"http://127.0.0.1:端口","enable":true}`。设置窗口也会显示实际监听端口 | `0` |
+| 删除前确认                | 开启 Agent 后，可分别设置删除模块、表、字段、行时是否询问。删除确认超时 30 秒则拒绝 | 询问 |
 | 行颜色标记                | 编辑器行标记颜色列表，不写入导出配置             | 红 / 橙 / 黄 / 绿 / 蓝        |
 
 导出文件名固定为 **`configs.bytes`**。

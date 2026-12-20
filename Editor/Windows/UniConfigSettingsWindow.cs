@@ -21,6 +21,8 @@ namespace UniConfig.Editor
             UniConfigEditorSettings settings = UniConfigEditorSettings.instance;
             settings.EnsureDefaultRowColorTags();
             settings.EnsureEditorHotkeyDefaults();
+            settings.EnsureLlmAgentDeleteDefaults();
+            settings.EnsureLlmAgentPortDefault();
             RebuildEnumList();
         }
 
@@ -33,7 +35,7 @@ namespace UniConfig.Editor
                 settings.customEnumTypeFullNames,
                 typeof(string),
                 draggable: true,
-                displayHeader: true,
+                displayHeader: false,
                 displayAddButton: true,
                 displayRemoveButton: true);
 
@@ -92,34 +94,41 @@ namespace UniConfig.Editor
                 !ReferenceEquals(_enumReorderableList.list, settings.customEnumTypeFullNames))
                 RebuildEnumList();
 
+            float previousLabelWidth = EditorGUIUtility.labelWidth;
+            EditorGUIUtility.labelWidth = 148f;
             _scroll = EditorGUILayout.BeginScrollView(_scroll);
             EditorGUI.BeginChangeCheck();
 
-            EditorGUILayout.LabelField(UniConfigLoc.T("settings.code_gen"), EditorStyles.boldLabel);
+            BeginSection(UniConfigLoc.T("settings.code_gen"));
             settings.csharpExportDirectory =
                 EditorGUILayout.TextField(UniConfigLoc.T("settings.cs_dir"), settings.csharpExportDirectory);
             settings.rootNamespace =
                 EditorGUILayout.TextField(UniConfigLoc.T("settings.root_ns"), settings.rootNamespace);
+            EndSection();
 
-            EditorGUILayout.Space(8);
-            EditorGUILayout.LabelField(UniConfigLoc.T("settings.export"), EditorStyles.boldLabel);
+            BeginSection(UniConfigLoc.T("settings.export"));
             settings.resourcesExportDirectory = EditorGUILayout.TextField(
-                UniConfigLoc.T("settings.res_dir"), settings.resourcesExportDirectory);
+                new GUIContent(UniConfigLoc.T("settings.res_dir"), UniConfigLoc.T("settings.export_file_hint")),
+                settings.resourcesExportDirectory);
             settings.streamingAssetsExportDirectory = EditorGUILayout.TextField(
-                UniConfigLoc.T("settings.sa_dir"), settings.streamingAssetsExportDirectory);
+                new GUIContent(UniConfigLoc.T("settings.sa_dir"), UniConfigLoc.T("settings.export_file_hint")),
+                settings.streamingAssetsExportDirectory);
             settings.serializeMode = EditorGUILayout.Popup(
-                UniConfigLoc.T("settings.serialize_mode"),
+                new GUIContent(UniConfigLoc.T("settings.serialize_mode"), UniConfigLoc.T("settings.serialize_mode_hint")),
                 settings.serializeMode == 1 ? 1 : 0,
                 new[]
                 {
                     UniConfigLoc.T("settings.serialize_per_row"),
                     UniConfigLoc.T("settings.serialize_array")
                 });
-            EditorGUILayout.HelpBox(UniConfigLoc.T("settings.serialize_mode_hint"), MessageType.Info);
-            EditorGUILayout.HelpBox(UniConfigLoc.T("settings.export_file_hint"), MessageType.Info);
+            EditorGUILayout.LabelField(UniConfigLoc.T("settings.export_file_short"), EditorStyles.miniLabel);
+            EndSection();
 
-            EditorGUILayout.Space(8);
-            EditorGUILayout.LabelField(UniConfigLoc.T("settings.editor"), EditorStyles.boldLabel);
+            BeginSection(UniConfigLoc.T("settings.editor"));
+            settings.editorLanguage = EditorGUILayout.Popup(
+                UniConfigLoc.T("language"),
+                settings.editorLanguage,
+                new[] { "中文", "English" });
             settings.autoSaveOnClose =
                 EditorGUILayout.Toggle(UniConfigLoc.T("settings.auto_save_close"), settings.autoSaveOnClose);
             settings.editorHotkeyEnabled =
@@ -129,38 +138,63 @@ namespace UniConfig.Editor
             using (new EditorGUI.DisabledScope(!settings.editorHotkeyEnabled))
                 DrawHotkeyField(settings);
             bool prevAutoRowId = settings.autoRowIdField;
-            settings.autoRowIdField =
-                EditorGUILayout.Toggle(UniConfigLoc.T("settings.auto_row_id"), settings.autoRowIdField);
-            if (settings.autoRowIdField)
-                EditorGUILayout.HelpBox(UniConfigLoc.T("settings.auto_row_id_hint"), MessageType.Info);
+            settings.autoRowIdField = EditorGUILayout.Toggle(
+                new GUIContent(UniConfigLoc.T("settings.auto_row_id"), UniConfigLoc.T("settings.auto_row_id_hint")),
+                settings.autoRowIdField);
+            EndSection();
 
-            EditorGUILayout.Space(8);
-            EditorGUILayout.LabelField(UniConfigLoc.T("settings.color_tags"), EditorStyles.boldLabel);
-            EditorGUILayout.HelpBox(UniConfigLoc.T("settings.color_tags_hint"), MessageType.Info);
+            DrawLlmAgentSettings(settings);
+
+            BeginSection(new GUIContent(UniConfigLoc.T("settings.color_tags"), UniConfigLoc.T("settings.color_tags_hint")));
             DrawRowColorTags(settings);
-            settings.editorLanguage = EditorGUILayout.Popup(
-                UniConfigLoc.T("language"),
-                settings.editorLanguage,
-                new[] { "中文", "English" });
+            EndSection();
 
-            EditorGUILayout.Space(8);
-            EditorGUILayout.HelpBox(UniConfigLoc.T("settings.enums_hint"), MessageType.Info);
+            BeginSection(new GUIContent(UniConfigLoc.T("settings.enums"), UniConfigLoc.T("settings.enums_hint")));
             _enumReorderableList.DoLayoutList();
+            EndSection();
 
             if (EditorGUI.EndChangeCheck())
             {
                 NormalizeEnumTypes(settings, removeEmpty: false);
+                settings.llmAgentPort = settings.ResolvedLlmAgentPort();
                 settings.SaveSettings();
+                AgentHost.ApplyFromSettings();
                 if (!prevAutoRowId && settings.autoRowIdField)
                     TryApplyAutoRowIds();
                 Repaint();
             }
 
             EditorGUILayout.EndScrollView();
+            EditorGUIUtility.labelWidth = previousLabelWidth;
 
-            EditorGUILayout.Space(12);
-            if (GUILayout.Button(UniConfigLoc.T("settings.open_editor"), GUILayout.Height(28)))
-                ConfigEditorWindow.Open();
+            EditorGUILayout.Space(6);
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                GUILayout.FlexibleSpace();
+                if (GUILayout.Button(UniConfigLoc.T("settings.open_editor"), GUILayout.Height(26), GUILayout.Width(180)))
+                    ConfigEditorWindow.Open();
+                GUILayout.FlexibleSpace();
+            }
+
+            EditorGUILayout.Space(6);
+        }
+
+        private static void BeginSection(string title)
+        {
+            BeginSection(new GUIContent(title));
+        }
+
+        private static void BeginSection(GUIContent title)
+        {
+            EditorGUILayout.Space(4);
+            EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+            EditorGUILayout.LabelField(title, EditorStyles.boldLabel);
+            EditorGUILayout.Space(2);
+        }
+
+        private static void EndSection()
+        {
+            EditorGUILayout.EndVertical();
         }
 
         private void OnDisable()
@@ -171,6 +205,66 @@ namespace UniConfig.Editor
             NormalizeEnumTypes(settings, removeEmpty: true);
             EnumTypeUtil.ClearCache();
             settings.SaveSettings();
+        }
+
+        private static void DrawLlmAgentSettings(UniConfigEditorSettings settings)
+        {
+            BeginSection("LLM Agent");
+            settings.llmAgentEnabled =
+                EditorGUILayout.Toggle(UniConfigLoc.T("settings.llm_agent"), settings.llmAgentEnabled);
+            if (!settings.llmAgentEnabled)
+            {
+                EditorGUILayout.LabelField(UniConfigLoc.T("settings.llm_agent_off"), EditorStyles.miniLabel);
+                EndSection();
+                return;
+            }
+
+            EditorGUILayout.BeginHorizontal();
+            settings.llmAgentPort = EditorGUILayout.IntField(
+                new GUIContent(UniConfigLoc.T("settings.llm_agent_port"), UniConfigLoc.T("settings.llm_agent_port_hint")),
+                settings.llmAgentPort);
+            string actual = AgentHost.IsListening
+                ? AgentHost.ListeningPort.ToString()
+                : UniConfigLoc.T("settings.llm_agent_stopped");
+            EditorGUILayout.LabelField(
+                UniConfigLoc.T("settings.llm_agent_actual_port") + "  " + actual,
+                GUILayout.MinWidth(160f));
+            EditorGUILayout.EndHorizontal();
+            if (settings.llmAgentPort == 0)
+                EditorGUILayout.LabelField(UniConfigLoc.T("settings.llm_agent_port_hint"), EditorStyles.miniLabel);
+            if (AgentHost.IsListening && AgentHost.UsedTemporaryPort && settings.llmAgentPort > 0)
+                EditorGUILayout.HelpBox(UniConfigLoc.T("settings.llm_agent_temp_port"), MessageType.Warning);
+            if (!string.IsNullOrEmpty(AgentHost.LastError))
+                EditorGUILayout.HelpBox(AgentHost.LastError, MessageType.Error);
+
+            EditorGUILayout.Space(4);
+            EditorGUILayout.LabelField(UniConfigLoc.T("settings.llm_agent_delete"), EditorStyles.miniBoldLabel);
+            if (settings.llmAgentDeleteAllowAll)
+                EditorGUILayout.HelpBox(UniConfigLoc.T("settings.llm_agent_allow_all"), MessageType.Info);
+            EditorGUILayout.BeginHorizontal();
+            DrawDeletePolicy(settings, AgentDeleteKind.Module, "settings.llm_agent_delete_module");
+            DrawDeletePolicy(settings, AgentDeleteKind.Table, "settings.llm_agent_delete_table");
+            EditorGUILayout.EndHorizontal();
+            EditorGUILayout.BeginHorizontal();
+            DrawDeletePolicy(settings, AgentDeleteKind.Field, "settings.llm_agent_delete_field");
+            DrawDeletePolicy(settings, AgentDeleteKind.Row, "settings.llm_agent_delete_row");
+            EditorGUILayout.EndHorizontal();
+            EndSection();
+        }
+
+        private static void DrawDeletePolicy(UniConfigEditorSettings settings, AgentDeleteKind kind, string labelKey)
+        {
+            bool ask = settings.ShouldAskAgentDelete(kind);
+            EditorGUILayout.BeginHorizontal();
+            EditorGUILayout.LabelField(UniConfigLoc.T(labelKey), GUILayout.Width(64f));
+            int next = EditorGUILayout.Popup(
+                ask ? 0 : 1,
+                new[] { UniConfigLoc.T("settings.llm_agent_ask"), UniConfigLoc.T("settings.llm_agent_allow") });
+            EditorGUILayout.EndHorizontal();
+            bool nextAsk = next == 0;
+            if (nextAsk == ask)
+                return;
+            settings.SetAgentDeleteAsk(kind, nextAsk);
         }
 
         private void DrawHotkeyField(UniConfigEditorSettings settings)
@@ -301,7 +395,7 @@ namespace UniConfig.Editor
         public static void Open()
         {
             UniConfigSettingsWindow window = GetWindow<UniConfigSettingsWindow>("UniConfig Settings");
-            window.minSize = new Vector2(460, 420);
+            window.minSize = new Vector2(520, 420);
             window.Show();
         }
     }

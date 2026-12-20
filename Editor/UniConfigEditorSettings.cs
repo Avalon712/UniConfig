@@ -70,6 +70,121 @@ namespace UniConfig.Editor
         /// </summary>
         public bool autoRowIdField;
 
+        /// <summary>为 true 时启动本机 LLM Agent HTTP 服务。默认关闭。</summary>
+        public bool llmAgentEnabled;
+
+        /// <summary>
+        /// LLM Agent 端口。0 表示从临时端口区间 49152–65535 自动选择。
+        /// 指定端口被占用时，服务改用该区间里的空闲端口，不改写这个值。
+        /// </summary>
+        public int llmAgentPort;
+
+        /// <summary>旧设置里的默认端口 7712 已改成自动选择。</summary>
+        public bool llmAgentPortAutoReady;
+
+        /// <summary>为 true 时，Agent 的所有删除都不再询问。</summary>
+        public bool llmAgentDeleteAllowAll;
+
+        /// <summary>删除模块前是否询问。默认询问。</summary>
+        public bool llmAgentAskDeleteModule = true;
+
+        /// <summary>删除表前是否询问。默认询问。</summary>
+        public bool llmAgentAskDeleteTable = true;
+
+        /// <summary>删除字段前是否询问。默认询问。</summary>
+        public bool llmAgentAskDeleteField = true;
+
+        /// <summary>删除行前是否询问。默认询问。</summary>
+        public bool llmAgentAskDeleteRow = true;
+
+        /// <summary>旧设置没有删除策略时补上默认的询问。</summary>
+        public bool llmAgentDeletePolicyReady;
+
+        public void EnsureLlmAgentDeleteDefaults()
+        {
+            if (llmAgentDeletePolicyReady)
+                return;
+            llmAgentDeleteAllowAll = false;
+            llmAgentAskDeleteModule = true;
+            llmAgentAskDeleteTable = true;
+            llmAgentAskDeleteField = true;
+            llmAgentAskDeleteRow = true;
+            llmAgentDeletePolicyReady = true;
+            SaveSettings();
+        }
+
+        public void EnsureLlmAgentPortDefault()
+        {
+            if (llmAgentPortAutoReady)
+                return;
+            if (llmAgentPort == 7712)
+                llmAgentPort = 0;
+            llmAgentPortAutoReady = true;
+            SaveSettings();
+        }
+
+        /// <summary>0 表示自动选择临时端口。</summary>
+        public int ResolvedLlmAgentPort()
+        {
+            if (llmAgentPort < 0 || llmAgentPort > 65535)
+                return 0;
+            return llmAgentPort;
+        }
+
+        public bool ShouldAskAgentDelete(AgentDeleteKind kind)
+        {
+            if (llmAgentDeleteAllowAll)
+                return false;
+            switch (kind)
+            {
+                case AgentDeleteKind.Module:
+                    return llmAgentAskDeleteModule;
+                case AgentDeleteKind.Table:
+                    return llmAgentAskDeleteTable;
+                case AgentDeleteKind.Field:
+                    return llmAgentAskDeleteField;
+                default:
+                    return llmAgentAskDeleteRow;
+            }
+        }
+
+        public void SetAgentDeleteAsk(AgentDeleteKind kind, bool ask)
+        {
+            switch (kind)
+            {
+                case AgentDeleteKind.Module:
+                    llmAgentAskDeleteModule = ask;
+                    break;
+                case AgentDeleteKind.Table:
+                    llmAgentAskDeleteTable = ask;
+                    break;
+                case AgentDeleteKind.Field:
+                    llmAgentAskDeleteField = ask;
+                    break;
+                default:
+                    llmAgentAskDeleteRow = ask;
+                    break;
+            }
+
+            if (ask)
+                llmAgentDeleteAllowAll = false;
+            SaveSettings();
+        }
+
+        public void SetAgentDeleteAllowAll(bool allowAll)
+        {
+            llmAgentDeleteAllowAll = allowAll;
+            if (!allowAll)
+            {
+                llmAgentAskDeleteModule = true;
+                llmAgentAskDeleteTable = true;
+                llmAgentAskDeleteField = true;
+                llmAgentAskDeleteRow = true;
+            }
+
+            SaveSettings();
+        }
+
         /// <summary>
         /// 0 逐行，1 整表数组。默认逐行。
         /// </summary>
@@ -777,6 +892,14 @@ namespace UniConfig.Editor
             if (removed > 0)
                 SaveSettings();
         }
+    }
+
+    public enum AgentDeleteKind
+    {
+        Module,
+        Table,
+        Field,
+        Row
     }
 
     [Serializable]

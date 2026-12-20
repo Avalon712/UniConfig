@@ -219,6 +219,8 @@ namespace UniConfig.Editor
             Undo.undoRedoEvent += OnUnityUndoRedo;
             UniConfigEditorSettings.instance.EnsureDefaultRowColorTags();
             EditorConfigMgr.EnsureLoaded();
+            EditorConfigMgr.EditorDataChanged -= OnAgentDataChanged;
+            EditorConfigMgr.EditorDataChanged += OnAgentDataChanged;
             titleContent = Content("UniConfig", null, "ScriptableObject Icon", "d_ScriptableObject Icon");
             // 域重载后延迟恢复，确保模块列表已就绪
             EditorApplication.delayCall += RestoreUiStateAfterReload;
@@ -233,8 +235,25 @@ namespace UniConfig.Editor
             Repaint();
         }
 
+        private void OnAgentDataChanged()
+        {
+            if (!string.IsNullOrEmpty(_selectedTable) &&
+                EditorConfigMgr.FindTable(_selectedTable) == null)
+                _selectedTable = null;
+            if (!string.IsNullOrEmpty(_selectedModule) &&
+                EditorConfigMgr.GetModule(_selectedModule) == null)
+            {
+                _selectedModule = null;
+                _selectedTable = null;
+            }
+
+            _history.Break();
+            Repaint();
+        }
+
         private void OnDisable()
         {
+            EditorConfigMgr.EditorDataChanged -= OnAgentDataChanged;
             Undo.undoRedoEvent -= OnUnityUndoRedo;
             ClearHistorySteps();
             if (_undoAnchor != null)

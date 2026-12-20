@@ -245,6 +245,11 @@ namespace UniConfig.Editor
             ["settings.export"] = new[] { "配置导出", "Config Export" },
             ["settings.res_dir"] = new[] { "Resources 导出目录", "Resources export folder" },
             ["settings.sa_dir"] = new[] { "StreamingAssets 导出目录", "StreamingAssets export folder" },
+            ["settings.export_file_short"] = new[]
+            {
+                "导出文件名固定为 configs.bytes。鼠标停在目录和导出方式上可看说明。",
+                "Export file name is always configs.bytes. Hover a folder or the export mode for details."
+            },
             ["settings.export_file_hint"] = new[]
             {
                 "文件名固定为 configs.bytes。Resources 加载时请去掉扩展名（例如目录 Assets/Resources → 加载路径 \"configs\"）。",
@@ -292,6 +297,49 @@ namespace UniConfig.Editor
                 "The id column is managed by Auto-create id field and cannot be deleted."
             },
             ["settings.open_editor"] = new[] { "打开配置编辑器", "Open Config Editor" },
+            ["settings.llm_agent"] = new[] { "开启", "Enable" },
+            ["settings.llm_agent_off"] = new[]
+            {
+                "关闭时不会监听本机端口。",
+                "The local port is not opened while this is off."
+            },
+            ["settings.llm_agent_port"] = new[] { "端口", "Port" },
+            ["settings.llm_agent_port_hint"] = new[]
+            {
+                "0 表示自动从 49152–65535 里选一个空闲端口。",
+                "0 picks a free port from 49152-65535."
+            },
+            ["settings.llm_agent_actual_port"] = new[] { "实际监听端口", "Listening port" },
+            ["settings.llm_agent_temp_port"] = new[]
+            {
+                "首选端口已被占用，当前使用临时端口。",
+                "The preferred port is in use. A temporary port is being used."
+            },
+            ["settings.llm_agent_stopped"] = new[] { "未启动", "Not running" },
+            ["settings.llm_agent_delete"] = new[] { "删除前确认", "Confirm before delete" },
+            ["settings.llm_agent_ask"] = new[] { "询问", "Ask" },
+            ["settings.llm_agent_allow"] = new[] { "不再询问", "Don't ask" },
+            ["settings.llm_agent_delete_module"] = new[] { "删除模块", "Delete module" },
+            ["settings.llm_agent_delete_table"] = new[] { "删除表", "Delete table" },
+            ["settings.llm_agent_delete_field"] = new[] { "删除字段", "Delete field" },
+            ["settings.llm_agent_delete_row"] = new[] { "删除行", "Delete row" },
+            ["settings.llm_agent_allow_all"] = new[]
+            {
+                "当前为总是允许删除，不再弹窗。",
+                "Deletes are currently always allowed and will not ask."
+            },
+            ["agent.delete.title"] = new[] { "LLM Agent 请求删除", "LLM Agent delete request" },
+            ["agent.delete.confirm"] = new[] { "确认删除", "Delete" },
+            ["agent.delete.cancel"] = new[] { "取消", "Cancel" },
+            ["agent.delete.allow_all"] = new[] { "总是允许", "Always allow" },
+            ["agent.delete.ask_all"] = new[] { "总是询问", "Always ask" },
+            ["agent.delete.allow_kind"] = new[] { "此类型删除不再询问", "Don't ask for this delete type" },
+            ["agent.delete.ask_kind"] = new[] { "此类型删除时总是询问", "Always ask for this delete type" },
+            ["agent.delete.timeout"] = new[]
+            {
+                "请在 30 秒内确认。超时将拒绝这次删除。剩余 {0} 秒。",
+                "Confirm within 30 seconds. The delete is rejected if time runs out. {0} seconds left."
+            },
 
             // 约束
             ["constraint.open"] = new[] { "添加约束", "Constraints" },
