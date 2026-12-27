@@ -182,28 +182,28 @@ namespace UniConfig
         }
 
         /// <summary>
-        /// 获取指定表的所有配置数据
+        /// 获取指定表的所有配置数据。返回的是内部数组上的只读视图，不要跨帧保存。
         /// </summary>
-        public static IReadOnlyList<T> GetConfigs<T>() where T : IConfigTable
+        public static ReadOnlySpan<T> GetConfigs<T>() where T : IConfigTable
         {
             if (_configs != null &&
                 TryResolveTableId(typeof(T), out int tableId) &&
                 _configs.TryGetValue(tableId, out object configs) &&
                 configs is T[] rows)
                 return rows;
-            return Array.Empty<T>();
+            return ReadOnlySpan<T>.Empty;
         }
 
         /// <summary>
-        /// 按表 Id 获取配置（无需解析类型）。
+        /// 按表 Id 获取配置（无需解析类型）。返回的是内部数组上的只读视图，不要跨帧保存。
         /// </summary>
-        public static IReadOnlyList<T> GetConfigs<T>(int tableId) where T : IConfigTable
+        public static ReadOnlySpan<T> GetConfigs<T>(int tableId) where T : IConfigTable
         {
             if (_configs != null &&
                 _configs.TryGetValue(tableId, out object configs) &&
                 configs is T[] rows)
                 return rows;
-            return Array.Empty<T>();
+            return ReadOnlySpan<T>.Empty;
         }
 
         /// <summary>
@@ -213,14 +213,31 @@ namespace UniConfig
         /// </summary>
         public static T GetConfigById<T>(int id) where T : IConfigTable
         {
-            if (id <= 0 || _configs == null || !TryResolveTableId(typeof(T), out int tableId))
+            if (id <= 0)
                 return default;
-            if (!_configs.TryGetValue(tableId, out object value) || value is not Array rows)
-                return default;
-            int index = id - 1;
+            return GetConfigByIndex<T>(id - 1);
+        }
+
+        /// <summary>
+        /// 按下标取得一条配置。下标从 0 开始，等于行号减 1。
+        /// </summary>
+        public static T GetConfigByIndex<T>(int index) where T : IConfigTable
+        {
+            ReadOnlySpan<T> rows = GetConfigs<T>();
             if ((uint)index >= (uint)rows.Length)
                 return default;
-            return rows.GetValue(index) is T item ? item : default;
+            return rows[index];
+        }
+
+        /// <summary>
+        /// 按下标区间取得一段配置。start 从 0 开始。区间越界时返回空视图。
+        /// </summary>
+        public static ReadOnlySpan<T> GetConfigsByIndexRange<T>(int start, int length) where T : IConfigTable
+        {
+            ReadOnlySpan<T> rows = GetConfigs<T>();
+            if (start < 0 || length < 0 || start > rows.Length || length > rows.Length - start)
+                return ReadOnlySpan<T>.Empty;
+            return rows.Slice(start, length);
         }
 
         /// <summary>
@@ -239,8 +256,8 @@ namespace UniConfig
         public static T GetConfig<T>(Predicate<T> condition) where T : IConfigTable
         {
             if (condition == null) return default;
-            IReadOnlyList<T> configs = GetConfigs<T>();
-            for (int i = 0; i < configs.Count; i++)
+            ReadOnlySpan<T> configs = GetConfigs<T>();
+            for (int i = 0; i < configs.Length; i++)
             {
                 T config = configs[i];
                 if (condition.Invoke(config))
@@ -254,8 +271,8 @@ namespace UniConfig
         {
             List<T> configs = new();
             if (condition == null) return configs;
-            IReadOnlyList<T> rows = GetConfigs<T>();
-            for (int i = 0; i < rows.Count; i++)
+            ReadOnlySpan<T> rows = GetConfigs<T>();
+            for (int i = 0; i < rows.Length; i++)
             {
                 T config = rows[i];
                 if (condition.Invoke(config))
@@ -269,8 +286,8 @@ namespace UniConfig
         {
             if (condition == null || result == null) return;
             result.Clear();
-            IReadOnlyList<T> rows = GetConfigs<T>();
-            for (int i = 0; i < rows.Count; i++)
+            ReadOnlySpan<T> rows = GetConfigs<T>();
+            for (int i = 0; i < rows.Length; i++)
             {
                 T config = rows[i];
                 if (condition.Invoke(config))

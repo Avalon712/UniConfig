@@ -280,14 +280,21 @@ IEnumerator Load()
 ### 查询配置
 
 ```csharp
-// 遍历整表
-foreach (CfgSkill skill in ConfigMgr.GetConfigs<CfgSkill>())
+// 遍历整表。GetConfigs 返回 ReadOnlySpan<T>，用 Length 取数量，不要存到字段里跨帧使用。
+ReadOnlySpan<CfgSkill> skills = ConfigMgr.GetConfigs<CfgSkill>();
+foreach (CfgSkill skill in skills)
 {
     Debug.Log(skill); // 生成类已重写 ToString
 }
 
 // 按行号取一条。Id 是表的行号（从 1 开始），不是 tableId。
 CfgSkill first = ConfigMgr.GetConfigById<CfgSkill>(1);
+
+// 按下标取一条。下标从 0 开始，等于行号减 1。
+CfgSkill byIndex = ConfigMgr.GetConfigByIndex<CfgSkill>(0);
+
+// 按下标区间取一段。start 从 0 开始。
+ReadOnlySpan<CfgSkill> range = ConfigMgr.GetConfigsByIndexRange<CfgSkill>(0, 10);
 
 // 取第一条匹配
 CfgSkill one = ConfigMgr.GetConfig<CfgSkill>(s => s.id == 1001);
