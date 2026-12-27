@@ -296,6 +296,9 @@ CfgSkill byIndex = ConfigMgr.GetConfigByIndex<CfgSkill>(0);
 // 按下标区间取一段。start 从 0 开始。
 ReadOnlySpan<CfgSkill> range = ConfigMgr.GetConfigsByIndexRange<CfgSkill>(0, 10);
 
+// 从起始下标取到末尾。
+ReadOnlySpan<CfgSkill> tail = ConfigMgr.GetConfigsByIndexRange<CfgSkill>(10);
+
 // 取第一条匹配
 CfgSkill one = ConfigMgr.GetConfig<CfgSkill>(s => s.id == 1001);
 

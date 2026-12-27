@@ -241,6 +241,17 @@ namespace UniConfig
         }
 
         /// <summary>
+        /// 从起始下标取到末尾。start 从 0 开始。start 越界时返回空视图。
+        /// </summary>
+        public static ReadOnlySpan<T> GetConfigsByIndexRange<T>(int start) where T : IConfigTable
+        {
+            ReadOnlySpan<T> rows = GetConfigs<T>();
+            if ((uint)start > (uint)rows.Length)
+                return ReadOnlySpan<T>.Empty;
+            return rows.Slice(start);
+        }
+
+        /// <summary>
         /// 取得杂项表的那一个配置对象。杂项表和普通表一样放在配置字典里，整表数组导出时这个数组只有一个元素。
         /// <see cref="GetConfigs{T}()"/>、<see cref="GetConfigById{T}"/> 同样适用。
         /// </summary>
