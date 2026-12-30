@@ -238,7 +238,8 @@ namespace UniConfig.Editor
                 List<EnumMemberSnapshot> old = CopyMembers(stored);
                 bool missing = stored == null;
                 bool same = !missing && SameMembers(old, current);
-                bool prefix = !missing && !same && IsPrefixAppend(old, current);
+                bool orderOnly = same && !SameOrder(old, current);
+                bool addedOnly = !missing && !same && ContainsSameMembers(old, current);
                 pending.Add(new PendingType
                 {
                     FullName = fullName,
@@ -246,8 +247,9 @@ namespace UniConfig.Editor
                     Current = current,
                     Old = old,
                     Missing = missing,
-                    Structural = !missing && !same && !prefix,
-                    Prefix = prefix
+                    Structural = !missing && !same && !addedOnly,
+                    Prefix = addedOnly,
+                    OrderOnly = orderOnly
                 });
             }
 
@@ -290,11 +292,15 @@ namespace UniConfig.Editor
                 bool hasOld = type.Old != null && type.Old.Count > 0;
                 if ((type.Structural && hasOld) || hasOrphans)
                 {
-                    cases.Add(BuildCase(type, type.Structural && hasOld));
-                    continue;
+                    EnumRepairCase repairCase = BuildCase(type, type.Structural && hasOld);
+                    if (repairCase.Rows.Count > 0)
+                    {
+                        cases.Add(repairCase);
+                        continue;
+                    }
                 }
 
-                if (type.Missing || type.Prefix || type.Structural)
+                if (type.Missing || type.Prefix || type.OrderOnly || type.Structural)
                 {
                     StoreSnapshot(settings, type.FullName, type.Current);
                     dirty = true;
@@ -394,6 +400,8 @@ namespace UniConfig.Editor
                         NewIndex = Suggest(type.Current, repairCase.OldNames, member.name, true, member.value)
                     };
                     row.Kind = Classify(type.Current, row);
+                    if (row.Kind == RepairRowKind.Same)
+                        continue;
                     repairCase.Rows.Add(row);
                 }
             }
@@ -658,7 +666,24 @@ namespace UniConfig.Editor
             return copy;
         }
 
+        /// <summary>名称和数值都相同，不看列表顺序。GetNames 按数值排序，声明顺序变化不应触发修复。</summary>
         private static bool SameMembers(List<EnumMemberSnapshot> oldMembers, List<EnumMemberSnapshot> current)
+        {
+            if (oldMembers == null || current == null || oldMembers.Count != current.Count)
+                return false;
+            Dictionary<string, long> values = IndexValues(current);
+            if (values == null || values.Count != current.Count)
+                return false;
+            for (int i = 0; i < oldMembers.Count; i++)
+            {
+                if (!values.TryGetValue(oldMembers[i].name, out long value) || value != oldMembers[i].value)
+                    return false;
+            }
+
+            return true;
+        }
+
+        private static bool SameOrder(List<EnumMemberSnapshot> oldMembers, List<EnumMemberSnapshot> current)
         {
             if (oldMembers == null || current == null || oldMembers.Count != current.Count)
                 return false;
@@ -672,19 +697,37 @@ namespace UniConfig.Editor
             return true;
         }
 
-        /// <summary>旧成员是新成员的前缀，只在末尾追加了成员。</summary>
-        private static bool IsPrefixAppend(List<EnumMemberSnapshot> oldMembers, List<EnumMemberSnapshot> current)
+        /// <summary>旧成员的名称和数值都还在，新枚举只是多了成员。插入位置不影响这个判断。</summary>
+        private static bool ContainsSameMembers(List<EnumMemberSnapshot> oldMembers, List<EnumMemberSnapshot> current)
         {
             if (oldMembers == null || current == null || oldMembers.Count == 0 || oldMembers.Count >= current.Count)
                 return false;
+            Dictionary<string, long> values = IndexValues(current);
+            if (values == null)
+                return false;
             for (int i = 0; i < oldMembers.Count; i++)
             {
-                if (oldMembers[i].value != current[i].value ||
-                    !string.Equals(oldMembers[i].name, current[i].name, StringComparison.Ordinal))
+                if (!values.TryGetValue(oldMembers[i].name, out long value) || value != oldMembers[i].value)
                     return false;
             }
 
             return true;
+        }
+
+        private static Dictionary<string, long> IndexValues(List<EnumMemberSnapshot> members)
+        {
+            if (members == null)
+                return null;
+            var values = new Dictionary<string, long>(members.Count, StringComparer.Ordinal);
+            for (int i = 0; i < members.Count; i++)
+            {
+                EnumMemberSnapshot member = members[i];
+                if (member == null || string.IsNullOrEmpty(member.name) || values.ContainsKey(member.name))
+                    return null;
+                values.Add(member.name, member.value);
+            }
+
+            return values;
         }
 
         private static int Suggest(
@@ -722,7 +765,7 @@ namespace UniConfig.Editor
             int index = IndexOfName(current, row.OldName);
             if (index < 0)
                 return RepairRowKind.Missing;
-            if (current[index].value != row.Value || index != row.OldOrdinal)
+            if (current[index].value != row.Value)
                 return RepairRowKind.ValueChanged;
             return RepairRowKind.Same;
         }
@@ -845,6 +888,7 @@ namespace UniConfig.Editor
             public bool Missing;
             public bool Structural;
             public bool Prefix;
+            public bool OrderOnly;
             public HashSet<string> OrphanSet;
             public List<string> Orphans;
             public HashSet<string> KnownNames;
